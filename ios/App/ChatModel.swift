@@ -92,6 +92,9 @@ final class ChatModel: ObservableObject {
     private var clock: Task<Void, Never>?
     private var writing = false
     private var painting: Task<Void, Never>?
+    private var nudging: Task<Void, Never>?
+    @Published private(set) var albumReady = 0
+    @Published private(set) var session: (done: Int, total: Int)?
     private var brainFile: URL?
     private(set) var inCall = false
     private var active = true
@@ -105,6 +108,7 @@ final class ChatModel: ObservableObject {
         loadMemories()
         if let s = try? mind.call("settings") { readSettings(s) }
         if let info = try? mind.call("tune_info") { updateTitle = Self.title(info) }
+        countAlbum()
         if !mind.works { problem = "ما قدرت أفتح ذاكرة \(Persona.name). سكّر التطبيق وافتحه مرة ثانية." }
     }
 
@@ -116,7 +120,14 @@ final class ChatModel: ObservableObject {
         phase = .opening
         let start = Date()
         do {
-            modelName = try await engine.open(path: file.path)
+            // Right after a picture the memory is not free yet, so it is tried again quietly before anything is said.
+            var last: Error?
+            modelName = ""
+            for attempt in 0..<6 {
+                if attempt > 0 { guard await pause(Double(attempt) * 1.5), active else { phase = .closed; return } }
+                do { modelName = try await engine.open(path: file.path); last = nil; break } catch { last = error }
+            }
+            if let last { throw last }
             loadSeconds = Date().timeIntervalSince(start)
             phase = .ready
             tellAbilities()
@@ -138,6 +149,7 @@ final class ChatModel: ObservableObject {
 
     func becameActive() {
         active = true
+        Awake.shared.stop()
         Notices.shared.clearDelivered()
         refresh()
         if phase == .closed, painting == nil, let brainFile { Task { await open(brainFile) }; return }
@@ -149,6 +161,33 @@ final class ChatModel: ObservableObject {
     func wentAway() {
         active = false
         stopWork()
+        // Whatever she had ready still arrives, and if he left in the middle of a talk she writes after him.
+        for one in (try? mind.call("leave"))?["planned"] as? [JSON] ?? [] {
+            if let id = one["id"] as? Int, let text = one["text"] as? String, let at = one["at"] as? Int { Notices.shared.plan(id: id, text: text, at: at) }
+        }
+        if let brainFile, phase == .ready || phase == .closed { Awake.shared.start(brainFile) }
+    }
+
+    /// Frees the graphics memory before staying awake in the background.
+    func rest() async {
+        await engine.close()
+        if phase == .ready { phase = .closed }
+        if active, let brainFile { await open(brainFile) } // he was back before she had lain down
+    }
+
+    /// One thought while the app stays awake: written without the graphics chip, delivered as a notice.
+    func moment(_ quiet: Engine, _ file: URL) async {
+        guard !active, let task = try? mind.call("moment"), task["none"] as? Bool == false else { return }
+        let now = Int(Date().timeIntervalSince1970)
+        if task["kind"] as? String == "photo" { _ = sendFromAlbum("", at: now + 2, kind: "moment"); return }
+        guard let system = task["system"] as? String, let prompt = task["prompt"] as? String, (try? await quiet.open(path: file.path, graphics: false)) != nil else { return }
+        let r = await quiet.ask(system: system, prompt: prompt, grammar: nil, temperature: 0.9, limit: 80)
+        await quiet.close()
+        guard !active, r.status == ROOM_OK, (try? mind.call("fresh", ["text": r.text]))?["fresh"] as? Bool == true,
+              let parts = (try? mind.call("shape", ["text": r.text]))?["parts"] as? [String], !parts.isEmpty else { return }
+        let at = Int(Date().timeIntervalSince1970) + 2
+        let stored: [JSON] = parts.prefix(2).enumerated().map { ["text": $1, "at": at + $0 * 5] }
+        for (i, id) in ids((try? mind.call("said", ["parts": stored, "kind": "moment"]))?["ids"]).enumerated() { Notices.shared.plan(id: id, text: parts[i], at: at + i * 5) }
     }
 
     private func stopWork() {
@@ -157,6 +196,7 @@ final class ChatModel: ObservableObject {
         painting?.cancel(); Painter.shared.cancel()
         answering?.cancel(); answering = nil
         settling?.cancel(); settling = nil
+        nudging?.cancel(); nudging = nil
         clock?.cancel(); clock = nil
         engine.cancel()
         writing = false
@@ -175,7 +215,7 @@ final class ChatModel: ObservableObject {
             replying = nil
             let heard = try mind.call("heard", said)
             let wish = heard["wants"] as? String
-            if wish == "photo", photos, !PartsStore.shared.ready("photos") { problem = "عشان تبعتلك صور لازم تنزّل ملفات الصور مرة وحدة: الإعدادات، بعدين «الصور والمكالمات»." }
+            if wish == "photo", photosPossible == "off", photos { problem = "عشان تبعتلك صور لازم تنزّل ملفات الصور مرة وحدة: الإعدادات، بعدين «الصور والمكالمات»." }
             // A picture she was taking on her own can wait; one he asked for is finished first.
             if painting != nil, UserDefaults.standard.string(forKey: "photo.asked") == "" { dropPhoto() }
             Notices.shared.cancel(ids(heard["dropped"]))
@@ -201,7 +241,7 @@ final class ChatModel: ObservableObject {
         guard photosPossible != (try? mind.call("settings")["can_photo"] as? String) else { return }
         _ = try? mind.call("settings", ["can_photo": photosPossible])
     }
-    private var photosPossible: String { photos && PartsStore.shared.ready("photos") ? "on" : "off" }
+    private var photosPossible: String { photos && (PartsStore.shared.ready("photos") || albumReady > 0) ? "on" : "off" }
 
     private func answerIfNeeded() {
         tellAbilities()
@@ -212,6 +252,7 @@ final class ChatModel: ObservableObject {
     private func startAnswer(wait: Double) {
         answering?.cancel()
         settling?.cancel(); settling = nil
+        nudging?.cancel(); nudging = nil
         engine.cancel()
         answering = Task { [weak self] in
             await self?.answer(wait: wait)
@@ -233,6 +274,13 @@ final class ChatModel: ObservableObject {
         }
         defer { writing = false; if !Task.isCancelled { refresh() } }
         do {
+            // What does he want? Thought about once, and only when his words could be asking for something.
+            let guess = try mind.call("intent")
+            if guess["none"] as? Bool == false, let q = guess["prompt"] as? String, let system = guess["system"] as? String, let about = guess["text"] as? String {
+                let r = await engine.ask(system: system, prompt: q, grammar: guess["grammar"] as? String, temperature: 0.1, limit: 8)
+                guard !Task.isCancelled else { return }
+                if r.status == ROOM_OK || r.status == ROOM_TRUNCATED { try mind.call("intent_done", ["text": about, "output": r.text]) }
+            }
             let next = try mind.call("prepare")
             guard next["waiting"] as? Bool == true, let text = next["text"] as? String, let system = next["system"] as? String else { return }
             let wish = next["wants"] as? String ?? "", plain = next["plain"] as? String ?? ""
@@ -240,21 +288,28 @@ final class ChatModel: ObservableObject {
                 writing = false; refresh(); settleLater(); return
             }
             guard !Task.isCancelled else { return }
+            if wish == "story", !late { try await tellStory(plain); return }
             let turns = (next["turns"] as? [JSON] ?? []).map { (user: $0["user"] as? String ?? "", reply: $0["reply"] as? String ?? "") }
             UIApplication.shared.isIdleTimerDisabled = true
             defer { UIApplication.shared.isIdleTimerDisabled = false }
 
             var parts: [String] = []
             var shape: JSON = [:]
-            for _ in 0..<2 where parts.isEmpty {
+            var again = ""
+            for round in 0..<3 where parts.isEmpty || (shape["evades"] as? Bool == true && round < 2) {
                 let start = Date()
                 let buffer = ReplyBuffer()
-                let result = await engine.reply(to: text, system: system, samples: Self.samples(next), turns: turns) { buffer.append($0) }
+                let result = await engine.reply(to: text + again, plain: plain, system: system, samples: Self.samples(next), turns: turns) { buffer.append($0) }
                 guard !Task.isCancelled, result.status != ROOM_CANCELLED else { return }
                 if result.status == ROOM_TOO_LONG { problem = "رسالتك أطول من اللازم، قسّمها."; return }
                 if result.status == ROOM_ERROR { problem = "صار خطأ بالعقل. جرّب تبعت مرة ثانية."; return }
                 shape = try mind.call("shape", ["text": buffer.text])
                 parts = shape["parts"] as? [String] ?? []
+                if shape["evades"] as? Bool == true { // she brushed him aside: once more, and if it happens again she says it herself
+                    again = "\n\n(ردّي على شعوره نفسه أول إشي، بكلمة منك. لا تغيّري الموضوع.)"
+                    if round == 1, let line = try mind.call("warm_line")["text"] as? String, !line.isEmpty { parts = [line] + parts.prefix(1) }
+                    if round == 0 { continue }
+                }
                 if !late, let first = parts.first { // nobody types a sentence in half a second
                     guard await pause(typingTime(first) - Date().timeIntervalSince(start)) else { return }
                 }
@@ -281,15 +336,99 @@ final class ChatModel: ObservableObject {
             }
             writing = false
             refresh()
-            if wish == "photo", photosPossible == "on" { rememberPhoto(plain) } else { settleLater() }
+            if wish == "photo", photosPossible == "on" {
+                // From the album at once, or drawn now when he asked for something it does not have.
+                if !sendFromAlbum(plain, at: at + 2, kind: "chat"), PartsStore.shared.ready("photos") { rememberPhoto(plain) } else { settleLater() }
+            } else { settleLater() }
         } catch { problem = error.localizedDescription }
+    }
+
+    /// A story: first what happens, then the telling in parts. He hears the first while she prepares the next.
+    private func tellStory(_ asked: String) async throws {
+        let task = try mind.call("story", ["text": asked])
+        guard let system = task["system"] as? String, let prompt = task["prompt"] as? String else { return }
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        let plan = await engine.ask(system: system, prompt: prompt, grammar: task["grammar"] as? String, temperature: 0.9, limit: 160)
+        guard !Task.isCancelled, plan.status == ROOM_OK || plan.status == ROOM_TRUNCATED else { return }
+        var told = ""
+        for i in 0..<(task["parts"] as? Int ?? 3) {
+            writing = true; showTyping()
+            let part = try mind.call("story_part", ["plan": plan.text, "i": i, "told": told])
+            guard let s = part["system"] as? String, let p = part["prompt"] as? String else { break }
+            let r = await engine.ask(system: s, prompt: p, grammar: nil, temperature: 0.85, limit: Int32(part["limit"] as? Int ?? 240))
+            guard !Task.isCancelled else { return }
+            let text = (try mind.call("clean_line", ["text": r.text])["text"] as? String ?? "")
+            guard !text.isEmpty else { break }
+            told += (told.isEmpty ? "" : " ") + text
+            let now = Int(Date().timeIntervalSince1970)
+            let note = voiceNotes ? await voiceNote([text], at: now) : nil
+            guard !Task.isCancelled else { return }
+            try mind.call("said", ["parts": [note ?? ["text": text, "at": now]]])
+            writing = false
+            refresh()
+        }
+        settleLater()
+    }
+
+    /// One of the pictures taken ahead of time. False when none fits.
+    private func sendFromAlbum(_ asked: String, at: Int, kind: String) -> Bool {
+        guard photos, let p = try? mind.call("album_pick", ["text": asked]), p["none"] as? Bool == false, let file = p["file"] as? String,
+              FileManager.default.fileExists(atPath: Media.url(file).path) else { return false }
+        let caption = p["caption"] as? String ?? ""
+        let one: JSON = ["text": caption, "at": at, "media": "photo", "file": file, "extra": ["about": p["about"] ?? ""]]
+        for id in ids((try? mind.call("said", ["parts": [one], "kind": kind]))?["ids"]) { Notices.shared.plan(id: id, text: "📷 " + (caption.isEmpty ? "صورة" : caption), at: at) }
+        countAlbum()
+        refresh()
+        return true
+    }
+    func countAlbum() { albumReady = (try? mind.call("album"))?["ready"] as? Int ?? 0; tellAbilities() }
+    func album() -> [(file: String, about: String)] { ((try? mind.call("album"))?["files"] as? [JSON] ?? []).compactMap { r in (r["file"] as? String).map { (file: $0, about: r["about"] as? String ?? "") } } }
+    func dropFromAlbum(_ file: String) { _ = try? mind.call("album_drop", ["file": file]); try? FileManager.default.removeItem(at: Media.url(file)); countAlbum() }
+
+    /// Several pictures in a row, best at night on the charger. The brain sleeps meanwhile.
+    func startSession(_ total: Int) {
+        guard painting == nil, answering == nil, !inCall, active, PartsStore.shared.ready("photos") else { problem = "مشغولة هسا. جرّب بعد شوي."; return }
+        settling?.cancel(); settling = nil; nudging?.cancel(); nudging = nil
+        session = (0, total)
+        painting = Task { [weak self] in
+            await self?.shoot(total)
+            guard let self else { return }
+            self.painting = nil; self.drawing = nil; self.session = nil
+            guard self.active, let file = self.brainFile else { return }
+            if self.phase == .closed { await self.open(file) }
+            self.answerIfNeeded()
+        }
+    }
+    func stopSession() { painting?.cancel(); Painter.shared.cancel() }
+
+    private func shoot(_ total: Int) async {
+        drawing = "بجلسة تصوير…"
+        await engine.close(); phase = .closed
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        var done = 0, failed = 0
+        while done < total, failed < total + 4, !Task.isCancelled {
+            guard let task = try? mind.call("album_task"), let prompt = task["prompt"] as? String else { return }
+            do {
+                let start = Date()
+                let image = try await Painter.shared.picture(prompt: prompt, hand: false, seed: Int.random(in: 1...9_999_999), onProgress: { _, _, _ in })
+                guard !Task.isCancelled else { return }
+                lastDrawing = Date().timeIntervalSince(start)
+                guard let image else { failed += 1; continue } // a hand came out wrong
+                let file = try Media.save(picture: image)
+                try mind.call("album_add", ["file": file, "about": task["about"] ?? "", "tag": task["tag"] ?? ""])
+                done += 1; session = (done, total); countAlbum()
+                if ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical { guard await pause(90) else { return } }
+            } catch is CancellationError { return } catch { failed += 1; if failed > 2 && done == 0 { problem = error.localizedDescription; return } }
+        }
     }
 
     /// The whole reply as one recording. Nil when her voice fails, then the text is sent instead.
     private func voiceNote(_ parts: [String], at: Int) async -> JSON? {
         let text = parts.joined(separator: "\n")
         do {
-            let sound = try await Voice.shared.say(parts.joined(separator: ". "))
+            let sound = try await Voice.shared.tell(parts.joined(separator: ". "))
             let file = try Media.save(sound: sound)
             return ["text": text, "at": at, "media": "voice", "file": file, "extra": ["seconds": Double(sound.count) / 24_000]]
         } catch { return nil }
@@ -354,16 +493,17 @@ final class ChatModel: ObservableObject {
             await engine.close()
             phase = .closed
             var picture: UIImage?
-            for _ in 0..<(hand ? 3 : 1) {
+            for _ in 0..<(hand ? 3 : 2) {
                 guard !Task.isCancelled else { return }
                 UIApplication.shared.isIdleTimerDisabled = true
                 defer { UIApplication.shared.isIdleTimerDisabled = false }
                 let start = Date()
-                let image = try await Painter.shared.draw(prompt: prompt, hand: hand, seed: Int.random(in: 1...9_999_999)) { @Sendable [weak self] stage, done, total in
+                let image = try await Painter.shared.picture(prompt: prompt, hand: hand, seed: Int.random(in: 1...9_999_999)) { @Sendable [weak self] stage, done, total in
                     guard stage == "sampling", total > 0 else { return }
                     Task { @MainActor [weak self] in if self?.drawing != nil { self?.drawing = "عم تتصوّر… \(min(99, done * 100 / total))%" } }
                 }
                 lastDrawing = Date().timeIntervalSince(start)
+                guard let image else { continue }
                 if hand {
                     guard let palm = Palm.find(image) else { continue }
                     picture = word.isEmpty ? image : Palm.write(word, on: image, at: palm)
@@ -387,17 +527,6 @@ final class ChatModel: ObservableObject {
     private func dropPhotoPlan() {
         UserDefaults.standard.removeObject(forKey: "photo.asked")
         UserDefaults.standard.removeObject(forKey: "photo.ready")
-    }
-
-    /// Once in a while, when the chat rests and the phone is cool, she takes a picture on her own.
-    private func maybePhoto() -> Bool {
-        guard photosPossible == "on", initiative != "off", UserDefaults.standard.string(forKey: "photo.asked") == nil,
-              ProcessInfo.processInfo.thermalState == .nominal, !ProcessInfo.processInfo.isLowPowerModeEnabled, (Device.battery ?? 100) > 40 else { return false }
-        let last = UserDefaults.standard.double(forKey: "photo.own"), now = Date().timeIntervalSince1970
-        guard now - last > 20 * 3600, messages.count > 10, Double.random(in: 0...1) < 0.3 else { return false }
-        UserDefaults.standard.set(now, forKey: "photo.own")
-        rememberPhoto("")
-        return true
     }
 
     // MARK: things from the internet
@@ -435,6 +564,7 @@ final class ChatModel: ObservableObject {
         inCall = true
         answering?.cancel(); answering = nil
         settling?.cancel(); settling = nil
+        nudging?.cancel(); nudging = nil
         engine.cancel()
         return true
     }
@@ -448,28 +578,76 @@ final class ChatModel: ObservableObject {
         settleLater()
     }
 
-    /// Her first words when a call opens.
+    /// Her first words when a call opens, different each time.
     func callGreeting() async -> String? {
-        guard let system = try? mind.call("prepare")["system"] as? String else { return nil }
-        let r = await engine.ask(system: system, prompt: "فتحت المكالمة الصوتية بينكم هسا. احكي أول جملة، قصيرة ودافية، زي ما بترد البنت عالتلفون. بدون إيموجي.", grammar: nil, temperature: 0.9, limit: 40)
+        guard let task = try? mind.call("call_open"), let system = task["system"] as? String, let prompt = task["prompt"] as? String else { return nil }
+        let r = await engine.ask(system: system, prompt: prompt, grammar: nil, temperature: 0.95, limit: 40)
         guard r.status == ROOM_OK || r.status == ROOM_TRUNCATED else { return nil }
         return try? keepCallWords(r.text)
     }
 
-    func callAnswer(to words: String) async -> String? {
+    /// Reads the conversation while the phone still rings.
+    func callWarm() async {
+        guard let next = try? mind.call("prepare"), let system = next["system"] as? String else { return }
+        let turns = (next["turns"] as? [JSON] ?? []).map { (user: $0["user"] as? String ?? "", reply: $0["reply"] as? String ?? "") }
+        await engine.warm(system: system, samples: Self.samples(next), turns: turns)
+    }
+
+    /// Her answer, handed over sentence by sentence while she still thinks about the rest.
+    func callAnswer(to words: String, say: @escaping @MainActor (String) -> Void) async {
         do {
             let heard = try mind.call("heard", ["text": words, "call": true])
             Notices.shared.cancel(ids(heard["dropped"]))
             if heard["danger"] as? Bool == true { showHelp = true }
             let next = try mind.call("prepare")
-            guard let text = next["text"] as? String, let system = next["system"] as? String else { return nil }
-            let turns = (next["turns"] as? [JSON] ?? []).map { (user: $0["user"] as? String ?? "", reply: $0["reply"] as? String ?? "") }
-            let buffer = ReplyBuffer()
-            let r = await engine.reply(to: text + "\n\n(إنتو هسا بمكالمة صوتية. ردّي بجملة أو جملتين محكيات، بدون إيموجي.)", system: system, samples: Self.samples(next), turns: turns) { buffer.append($0) }
-            guard r.status == ROOM_OK || r.status == ROOM_TRUNCATED else { return nil }
-            return try keepCallWords(buffer.text)
-        } catch { return nil }
+            guard let text = next["text"] as? String, let system = next["system"] as? String else { return }
+            var said: [String] = []
+            func give(_ raw: String) {
+                guard let line = try? mind.call("clean_line", ["text": raw])["text"] as? String, !line.isEmpty else { return }
+                said.append(line); say(line)
+            }
+            if next["wants"] as? String == "time", let line = try mind.call("time_line")["text"] as? String { give(line) } else {
+                let long = next["wants"] as? String == "story"
+                let most = long ? 9 : 2
+                let turns = (next["turns"] as? [JSON] ?? []).map { (user: $0["user"] as? String ?? "", reply: $0["reply"] as? String ?? "") }
+                let note = long ? "\n\n(إنتو بمكالمة صوتية. احكيله قصة قصيرة محكية، سبع أو ثمان جمل، وابدأي فورًا.)" : "\n\n(إنتو بمكالمة صوتية. جملة وحدة محكية وقصيرة، ثنتين بالكثير، بدون إيموجي. بعدها اسكتي واسمعيه.)"
+                let (stream, feed) = AsyncStream<String>.makeStream()
+                let engine = self.engine, system = system, samples = Self.samples(next), plain = next["plain"] as? String ?? words
+                let work = Task { () -> Void in
+                    _ = await engine.reply(to: text + note, plain: plain, system: system, samples: samples, turns: turns) { feed.yield($0) }
+                    feed.finish()
+                }
+                var rest = ""
+                for await piece in stream {
+                    rest += piece
+                    while let cut = Self.sentenceEnd(rest), said.count < most {
+                        give(String(rest[..<cut])); rest = String(rest[cut...])
+                    }
+                    if said.count >= most { rest = ""; engine.enough() }
+                    if Task.isCancelled { engine.cancel() }
+                }
+                await work.value
+                if said.count < most, !rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { give(rest) }
+            }
+            guard !said.isEmpty else { return }
+            try mind.call("said", ["parts": [["text": said.joined(separator: " "), "at": Int(Date().timeIntervalSince1970), "media": "callsaid"] as JSON]])
+        } catch {}
     }
+
+    /// Where the first whole sentence ends, if there is one. Very short ones wait for the next.
+    nonisolated static func sentenceEnd(_ text: String) -> String.Index? {
+        var i = text.startIndex
+        while i < text.endIndex {
+            if ".!?؟\n".contains(text[i]) {
+                let end = text.index(after: i)
+                if text[..<end].split(whereSeparator: { $0 == " " || $0 == "\n" }).count >= 3 { return end }
+            }
+            i = text.index(after: i)
+        }
+        return nil
+    }
+
+    func callEnough() { engine.enough() }
 
     private func keepCallWords(_ raw: String) throws -> String? {
         let parts = try mind.call("shape", ["text": raw])["parts"] as? [String] ?? []
@@ -514,7 +692,7 @@ final class ChatModel: ObservableObject {
     private func settleLater() {
         settling?.cancel()
         settling = Task { [weak self] in
-            guard await pause(10) else { return }
+            guard await pause(4) else { return }
             await self?.settle()
         }
     }
@@ -523,18 +701,51 @@ final class ChatModel: ObservableObject {
     private func settle() async {
         guard phase == .ready, active, !testing, !inCall, painting == nil, answering == nil else { return }
         do {
+            // Every message of his is read, also when many came at once.
+            for _ in 0..<6 {
             let task = try mind.call("learn")
-            if task["none"] as? Bool == false, let system = task["system"] as? String, let prompt = task["prompt"] as? String {
+            guard task["none"] as? Bool == false else { break }
+            if let system = task["system"] as? String, let prompt = task["prompt"] as? String {
                 let result = await engine.ask(system: system, prompt: prompt, grammar: task["grammar"] as? String, temperature: 0.1, limit: 220)
                 guard !Task.isCancelled, result.status == ROOM_OK || result.status == ROOM_TRUNCATED else { return }
                 try mind.call("learned", ["upto": task["upto"] ?? 0, "said": task["said"] ?? "", "output": result.text])
                 loadMemories()
             }
+            }
+            let own = try mind.call("self") // what she told about her own life stays true
+            if own["none"] as? Bool == false, let system = own["system"] as? String, let prompt = own["prompt"] as? String {
+                let r = await engine.ask(system: system, prompt: prompt, grammar: own["grammar"] as? String, temperature: 0.1, limit: 160)
+                guard !Task.isCancelled else { return }
+                if r.status == ROOM_OK || r.status == ROOM_TRUNCATED { try mind.call("self_done", ["upto": own["upto"] ?? 0, "said": own["said"] ?? "", "output": r.text]) }
+            }
             try await planFirstMessages()
-            guard !Task.isCancelled, maybePhoto() else { return }
+            guard !Task.isCancelled else { return }
             settling = nil
-            resumePhoto()
+            nudgeLater()
         } catch { problem = error.localizedDescription }
+    }
+
+    /// The chat is open and he went quiet: she goes on by herself, once or twice, and then waits for him.
+    private func nudgeLater() {
+        nudging?.cancel()
+        nudging = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let task = try? self.mind.call("nudge"), task["none"] as? Bool == false, let system = task["system"] as? String, let prompt = task["prompt"] as? String else { return }
+                guard await pause(self.number(task["wait"]) ?? 120) else { return }
+                guard self.phase == .ready, self.active, !self.inCall, self.answering == nil, self.painting == nil, !self.typing else { return }
+                if Double.random(in: 0...1) < 0.2, self.sendFromAlbum("", at: Int(Date().timeIntervalSince1970) + 1, kind: "nudge") { continue }
+                let r = await self.engine.ask(system: system, prompt: prompt, grammar: nil, temperature: 0.95, limit: 90)
+                guard !Task.isCancelled, r.status == ROOM_OK, (try? self.mind.call("fresh", ["text": r.text]))?["fresh"] as? Bool == true,
+                      let parts = (try? self.mind.call("shape", ["text": r.text]))?["parts"] as? [String], let first = parts.first else { return }
+                self.writing = true; self.showTyping()
+                let ok = await pause(self.typingTime(first))
+                self.writing = false
+                guard ok else { self.refresh(); return }
+                let now = Int(Date().timeIntervalSince1970)
+                _ = try? self.mind.call("said", ["parts": parts.prefix(2).enumerated().map { ["text": $1, "at": now + $0 * 2] as JSON }, "kind": "nudge"])
+                self.refresh()
+            }
+        }
     }
 
     private func planFirstMessages() async throws {
@@ -544,6 +755,7 @@ final class ChatModel: ObservableObject {
             guard let at = task["at"] as? Int else { continue }
             let kind = task["kind"] as? String ?? ""
             if kind == "share" { _ = try await share(asked: "", at: at, kind: "later"); if Task.isCancelled { return }; continue }
+            if kind == "photo" { _ = sendFromAlbum("", at: at, kind: "later"); continue }
             if kind == "call" {
                 guard PartsStore.shared.ready("calls") else { continue }
                 for id in ids(try mind.call("said", ["parts": [["text": "", "at": at, "media": "call", "extra": ["seconds": 0]] as JSON], "kind": "later"])["ids"]) {
@@ -711,7 +923,7 @@ final class ChatModel: ObservableObject {
 
     var report: String {
         var lines = [
-            "تقرير \(Persona.name) 0.4.0",
+            "تقرير \(Persona.name) 0.4.1",
             "الجهاز: \(Device.machine) — iOS \(UIDevice.current.systemVersion)",
             "النموذج: \(modelName)",
             "وقت فتح النموذج: \(Self.number(loadSeconds)) ث",

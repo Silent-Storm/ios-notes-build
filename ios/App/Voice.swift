@@ -14,6 +14,20 @@ final class Voice: @unchecked Sendable {
         }
     }
 
+    /// Longer things are said sentence by sentence with a breath between, so the voice stays clear to the end.
+    func tell(_ text: String) async throws -> [Float] {
+        var rest = text, sound: [Float] = []
+        while !rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let cut = ChatModel.sentenceEnd(rest) ?? rest.endIndex
+            let one = String(rest[..<cut]).trimmingCharacters(in: .whitespacesAndNewlines)
+            rest = String(rest[cut...])
+            guard one.contains(where: \.isLetter) else { continue }
+            if !sound.isEmpty { sound += [Float](repeating: 0, count: 4_800) }
+            sound += try await say(one)
+        }
+        return sound
+    }
+
     private func speak(_ text: String, _ speed: Float) throws -> [Float] {
         var why = [CChar](repeating: 0, count: 256)
         if handle == nil {

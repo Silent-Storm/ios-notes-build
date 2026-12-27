@@ -16,11 +16,13 @@ final class Engine: @unchecked Sendable {
     private let lock = NSLock()
     private var handle: OpaquePointer?
 
-    func open(path: String) async throws -> String {
+    /// Without the graphics chip it is slower, but iOS allows it in the background.
+    func open(path: String, graphics: Bool = true) async throws -> String {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<String, Error>) in
             queue.async {
                 self.closeNow()
                 var options = room_default_options()
+                if !graphics { options.n_gpu_layers = 0; options.n_ctx = 4096 }
                 options.seed = UInt32.random(in: 1...UInt32.max - 1)
                 var error = [CChar](repeating: 0, count: 128)
                 guard let opened = room_open(path, "", options, &error, Int32(error.count)) else {
@@ -36,7 +38,7 @@ final class Engine: @unchecked Sendable {
     }
 
     /// Brings the engine in line with the mind, then answers.
-    func reply(to text: String, system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)],
+    func reply(to text: String, plain: String, system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)],
                onPiece: @escaping (String) -> Void) async -> ReplyStats {
         await withCheckedContinuation { (done: CheckedContinuation<ReplyStats, Never>) in
             queue.async {
@@ -50,11 +52,32 @@ final class Engine: @unchecked Sendable {
                 Self.withPairs(turns) { room_set_history(handle, $0, $1, $2) }
 
                 let box = Unmanaged.passRetained(PieceBox(onPiece))
-                let status = room_reply(handle, text, Self.forward, box.toOpaque(), &stats)
+                let status = room_reply_as(handle, text, plain, Self.forward, box.toOpaque(), &stats)
                 box.release()
                 done.resume(returning: ReplyStats(status: status, raw: stats))
             }
         }
+    }
+
+    /// Reads the conversation in advance, so the first answer of a call starts at once.
+    func warm(system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)]) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async {
+                if let handle = self.handle {
+                    Self.withPairs(samples) { room_set_samples(handle, $0, $1, $2) }
+                    room_set_system(handle, system)
+                    Self.withPairs(turns) { room_set_history(handle, $0, $1, $2) }
+                    _ = room_warm(handle)
+                }
+                done.resume()
+            }
+        }
+    }
+
+    /// Enough said: the answer ends here and the conversation stays in place.
+    func enough() {
+        lock.lock(); defer { lock.unlock() }
+        if let handle { room_enough(handle) }
     }
 
     private static func withPairs(_ pairs: [(user: String, reply: String)], _ use: ([UnsafePointer<CChar>?], [UnsafePointer<CChar>?], Int32) -> Void) {

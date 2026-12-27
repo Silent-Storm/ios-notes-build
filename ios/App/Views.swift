@@ -5,6 +5,7 @@ struct RootView: View {
     @EnvironmentObject private var store: ModelStore
     @EnvironmentObject private var chat: ChatModel
     @EnvironmentObject private var call: CallModel
+    @EnvironmentObject private var lock: Lock
     @Environment(\.scenePhase) private var scene
     @State private var update: Data?
     @State private var done: String?
@@ -38,9 +39,11 @@ struct RootView: View {
         } message: { _ in Text("بتتغيّر شخصيتها وأسلوبها حسب الملف. رسائلكم وذكرياتها بتضل زي ما هي. افتح بس ملفات إنت بتعرف مصدرها.") }
         .alert("تحديث \(Persona.name)", isPresented: Binding(get: { done != nil }, set: { if !$0 { done = nil } })) { Button("تمام") {} } message: { Text(done ?? "") }
         .onChange(of: scene) { _, now in
-            if now == .background { call.hangUp(); Speaker.shared.stop(); chat.wentAway() }
-            if now == .active { chat.becameActive() }
+            if now == .background { call.hold(); Speaker.shared.stop(); chat.wentAway(); lock.close() }
+            if now == .active { chat.becameActive(); call.resume(); Task { await lock.open() } }
         }
+        .overlay { if lock.closed || (scene != .active && Lock.wanted && call.state == .none) { LockView() } }
+        .task { await lock.open() }
     }
 }
 
@@ -84,6 +87,7 @@ struct SetupView: View {
 }
 
 struct ChatView: View {
+    @EnvironmentObject private var lock: Lock
     @EnvironmentObject private var store: ModelStore
     @EnvironmentObject private var chat: ChatModel
     @EnvironmentObject private var call: CallModel
@@ -156,6 +160,7 @@ struct ChatView: View {
                 Button { page = .settings } label: { Image(systemName: "gearshape") }.accessibilityLabel("الإعدادات")
             }
         }
+        .onChange(of: lock.closed) { if lock.closed { page = nil } } // nothing stays open over the lock
         .sheet(item: $page) { page in
             switch page {
             case .memories: MemoriesView()
@@ -209,6 +214,41 @@ struct ChatView: View {
     }
 }
 
+/// Pictures taken ahead of time, so one can arrive at once.
+struct AlbumView: View {
+    @EnvironmentObject private var chat: ChatModel
+    @EnvironmentObject private var parts: PartsStore
+    @State private var items: [String] = []
+    @State private var count = 6
+
+    var body: some View {
+        List {
+            Section {
+                if let s = chat.session {
+                    HStack { ProgressView(value: Double(s.done), total: Double(max(s.total, 1))); Text("\(s.done) من \(s.total)").font(.footnote.monospacedDigit()) }
+                    Button("وقّف الجلسة", role: .destructive) { chat.stopSession() }
+                } else if (parts.states["photos"] ?? .missing) == .ready {
+                    Picker("كم صورة", selection: $count) { ForEach([3, 6, 10, 16], id: \.self) { Text("\($0)").tag($0) } }
+                    Button("ابدأ جلسة تصوير") { chat.startSession(count) }
+                } else { Text("نزّل ملفات الصور أول إشي من الإعدادات.").foregroundStyle(.secondary) }
+            } footer: { Text("أحسن وقت بالليل، والتلفون عالشاحن وهالصفحة مفتوحة. ما بتقدر ترد عليك لحد ما تخلص أو توقّفها. كل صورة بتنبعت مرة وحدة.") }
+            if !items.isEmpty {
+                Section("جاهزة") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 6)], spacing: 6) {
+                        ForEach(items, id: \.self) { f in
+                            Thumbnail(file: f).clipShape(RoundedRectangle(cornerRadius: 8))
+                                .contextMenu { Button("امسحها", role: .destructive) { chat.dropFromAlbum(f); items = chat.album().map(\.file) } }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("ألبومها").navigationBarTitleDisplayMode(.inline)
+        .onAppear { items = chat.album().map(\.file) }
+        .onChange(of: chat.albumReady) { items = chat.album().map(\.file) }
+    }
+}
+
 /// Shown when a message sounds like danger. It comes from the app, not from her.
 struct HelpCard: View {
     let close: () -> Void
@@ -216,7 +256,7 @@ struct HelpCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("إذا في خطر عليك هسا، لا تضل لحالك.").font(.headline)
-            Text("\(Persona.name) برنامج وما بتقدر تساعدك زي إنسان. اتصل بحدا قريب منك، أو بأحد هالأرقام.").font(.subheadline)
+            Text("هالتطبيق ما بيقدر يساعدك زي إنسان. اتصل بحدا قريب منك، أو بأحد هالأرقام.").font(.subheadline)
             HStack {
                 Link("إسعاف 101", destination: URL(string: "tel:101")!).buttonStyle(.borderedProminent)
                 Link("دعم نفسي 1201", destination: URL(string: "tel:1201")!).buttonStyle(.bordered)
@@ -230,6 +270,7 @@ struct HelpCard: View {
 }
 
 struct Bubble: View {
+    @EnvironmentObject private var lock: Lock
     @EnvironmentObject private var chat: ChatModel
     let message: Message
     let quoted: Message?
@@ -244,6 +285,7 @@ struct Bubble: View {
         Group {
             if message.media == "call" { callLine } else { bubble }
         }
+        .onChange(of: lock.closed) { if lock.closed { open = nil } }
         .sheet(item: $open) { what in
             switch what {
             case .photo(let file): PhotoView(file: file)
@@ -588,6 +630,8 @@ struct SettingsView: View {
     @State private var picked: Data?
     @State private var done: String?
     @State private var pickingUpdate = false
+    @AppStorage("awake") private var awake = false
+    @AppStorage("lock") private var locked = true
     @State private var updated: String?
 
     private enum Confirm: String, Identifiable { case chat, everything, model; var id: String { rawValue } }
@@ -621,12 +665,17 @@ struct SettingsView: View {
                     toggle("رسائل صوتية", chat.voiceNotes, "voice")
                     toggle("صور إلها", chat.photos, "photos")
                     if chat.photos { PartRow(group: "photos") }
+                    if chat.photos { NavigationLink("ألبومها (\(chat.albumReady) جاهزة)") { AlbumView() } }
                     toggle("مكالمات", chat.calls, "calls")
                     if chat.calls { PartRow(group: "calls") }
                 } header: { Text("الصور والمكالمات") } footer: { Text(parts.problem ?? "بتنزل مرة وحدة، الأفضل Wi‑Fi. الصورة بتنرسم على تلفونك وبتاخذ وقت، وبهالوقت ما بتقدر ترد عليك.") }
                 Section {
                     toggle("تدوّر على الإنترنت", chat.internet, "internet")
                 } footer: { Text("لأغاني وصور ومعلومات بتشاركك إياها. بتطلع كلمات البحث بس، لمواقع Apple Music وويكيميديا. محادثاتكم وذكرياتها ما بتطلع.") }
+                Section {
+                    Toggle("خلّيها صاحية بالخلفية", isOn: $awake)
+                    Toggle("قفل بالوجه", isOn: $locked)
+                } footer: { Text("صاحية: بتكتبلك وإنت برا التطبيق بدون ما تفتحه. بتاخذ بطارية، وبتوقف لحالها تحت 30% أو لما يسخن التلفون. وإذا سكّرت التطبيق بالسحب بتوقف.") }
                 Section {
                     Button("اعمل نسخة احتياطية") { password = ""; asking = .export }
                     Button("رجّع نسخة") { picking = true }
@@ -725,6 +774,7 @@ struct NumbersView: View {
                 Section("الجهاز هسا") {
                     LabeledContent("ذاكرة \(Persona.name)", value: Device.gigabytes(Device.footprint))
                     LabeledContent("ذاكرة متاحة إلها", value: Device.gigabytes(Device.available))
+                    if let t = CallModel.shared.times { LabeledContent("آخر رد بمكالمة", value: String(format: "سمعت %.1f، فكّرت %.1f، جهّزت الصوت %.1f ث", locale: Locale(identifier: "en_US_POSIX"), t.hear, t.think, t.speak)) }
                     LabeledContent("الحرارة", value: Device.heat)
                     if let battery = Device.battery { LabeledContent("البطارية", value: "\(battery)%") }
                     LabeledContent("وقت فتح العقل", value: ChatModel.number(chat.loadSeconds) + " ث")

@@ -7,6 +7,7 @@ struct RoomApp: App {
     @StateObject private var chat = ChatModel.shared
     @StateObject private var parts = PartsStore.shared
     @StateObject private var call = CallModel.shared
+    @StateObject private var lock = Lock.shared
 
     var body: some Scene {
         WindowGroup {
@@ -15,6 +16,7 @@ struct RoomApp: App {
                 .environmentObject(chat)
                 .environmentObject(parts)
                 .environmentObject(call)
+                .environmentObject(lock)
                 .environment(\.layoutDirection, .rightToLeft)
                 .environment(\.locale, Locale(identifier: "ar"))
         }

@@ -26,6 +26,19 @@ enum SelfTest {
             let written = Palm.write("حب", on: face, at: .init(center: CGPoint(x: 256, y: 500), up: CGVector(dx: 0, dy: -1), width: 200, confidence: 1))
             check("palm writing", written.pngData() != face.pngData())
         }
+        // A noisy place: the fan alone is not speech, his voice over it is.
+        do {
+            func noise(_ n: Int, _ a: Float) -> [Float] { (0..<n).map { _ in Float.random(in: -a...a) } }
+            var cutter = CallModel.Cutter(), wrong = false, cut: [Float]?
+            for _ in 0..<40 { if cutter.add(noise(1600, 0.035)) != nil { wrong = true } }
+            for i in 0..<12 { if let c = cutter.add(noise(1600, i % 4 == 3 ? 0.05 : 0.3)) { cut = c } }
+            for _ in 0..<14 { if let c = cutter.add(noise(1600, 0.035)) { cut = c } }
+            check("noisy place", !wrong && (cut?.count ?? 0) > 16_000, "\(cut?.count ?? 0)")
+            let old = [UInt8](repeating: 100, count: 64 * 64 * 3), new = [UInt8](repeating: 160, count: 64 * 64 * 3)
+            check("blend", Hands.blend(old: old, new: new, size: 64) == old)
+            check("hands", Hands.find(UIGraphicsImageRenderer(size: CGSize(width: 256, height: 320)).image { _ in UIColor.systemBackground.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 256, height: 320)) }.cgImage!).isEmpty)
+            check("sentence", ChatModel.sentenceEnd("وأنا كمان والله. تعال") != nil && ChatModel.sentenceEnd("اه. طيب") == nil)
+        }
         for (kind, query) in [("song", "فيروز"), ("picture", "Mediterranean sea sunset"), ("fact", "وادي رم")] {
             let found = try? await Finder.find(kind: kind, query: query, seed: 3)
             check("internet \(kind)", found != nil, "\(found?.title ?? "") \(found?.link ?? "")")

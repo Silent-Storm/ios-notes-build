@@ -44,7 +44,12 @@ room_engine * room_open(const char * model_path, const char * system_prompt,
 void           room_close(room_engine * e);
 room_status   room_reply(room_engine * e, const char * user_text,
                            room_piece_cb cb, void * user, room_stats * stats);
+// text carries hidden notes for this one answer; plain is what the conversation will say he wrote.
+room_status   room_reply_as(room_engine * e, const char * text, const char * plain,
+                              room_piece_cb cb, void * user, room_stats * stats);
+room_status   room_warm(room_engine * e); // reads the conversation in advance, so the next answer starts at once
 void           room_cancel(room_engine * e); // safe from any thread
+void           room_enough(room_engine * e); // ends the current answer here and keeps the conversation; safe from any thread
 void           room_reset(room_engine * e);  // forget the conversation
 void           room_set_system(room_engine * e, const char * system_prompt); // cheap when unchanged
 // Replaces the built-in sample exchanges. n = 0 brings them back. Cheap when unchanged.

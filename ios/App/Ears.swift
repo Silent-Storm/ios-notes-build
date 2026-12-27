@@ -42,6 +42,7 @@ final class Ears: @unchecked Sendable {
                 p.single_segment = true
                 p.print_progress = false; p.print_realtime = false; p.print_special = false; p.print_timestamps = false
                 p.suppress_nst = true
+                p.audio_ctx = Int32(min(1500, max(512, sound.count / 320 + 128))) // she listens only as long as he spoke
                 // Very short sounds are padded, the model expects at least one second.
                 let audio = sound.count < 17_600 ? sound + [Float](repeating: 0, count: 17_600 - sound.count) : sound
                 let result = "ar".withCString { language in "حكي فلسطيني عادي بين اثنين: شو، هسا، بدي، كيفك، وينك، منيح.".withCString { hint in

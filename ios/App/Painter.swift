@@ -9,27 +9,59 @@ final class Painter: @unchecked Sendable {
 
     private final class Progress { let send: (String, Int, Int) -> Void; init(_ s: @escaping (String, Int, Int) -> Void) { send = s } }
 
-    func draw(prompt: String, hand: Bool, seed: Int, onProgress: @escaping @Sendable (String, Int, Int) -> Void) async throws -> UIImage {
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<UIImage, Error>) in
+    /// The whole way of one picture: drawn, every hand drawn again by itself in large, and looked over. Nil when a hand still looks wrong.
+    func picture(prompt: String, hand: Bool, seed: Int, onProgress: @escaping @Sendable (String, Int, Int) -> Void) async throws -> UIImage? {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<UIImage?, Error>) in
             queue.async {
-                do { done.resume(returning: try self.run(prompt, hand, seed, onProgress)) } catch { done.resume(throwing: error) }
+                do {
+                    var ref: (pixels: [UInt8], width: Int, height: Int)?
+                    if !hand {
+                        guard let url = Persona.face, let face = UIImage(contentsOfFile: url.path)?.cgImage else { throw MindError(errorDescription: "صورة وجهها ناقصة من التطبيق") }
+                        ref = Self.pixels(face)
+                    }
+                    let first = try self.run(prompt, ref, 512, 640, seed, onProgress)
+                    if hand { done.resume(returning: first); return } // the palm has its own check
+                    done.resume(returning: try self.mend(first, seed))
+                } catch { done.resume(throwing: error) }
             }
         }
     }
 
+    /// In a whole picture a hand has very few pixels, and that is where fingers go wrong. Alone and large it comes out right.
+    private func mend(_ image: UIImage, _ seed: Int) throws -> UIImage? {
+        guard var whole = image.cgImage else { return nil }
+        let hands = Hands.find(whole)
+        guard hands.count <= 2 else { return nil } // one person has two
+        for (i, box) in hands.enumerated() {
+            let side = min(max(box.width, box.height, 48) * 1.9, CGFloat(min(whole.width, whole.height)))
+            let place = CGRect(x: min(max(box.midX - side / 2, 0), CGFloat(whole.width) - side).rounded(), y: min(max(box.midY - side / 2, 0), CGFloat(whole.height) - side).rounded(), width: side.rounded(.down), height: side.rounded(.down))
+            guard let part = whole.cropping(to: place), let large = Self.scaled(part, 512, 512) else { continue }
+            let old = Self.pixels(large)
+            let new = try run("The same photo, unchanged framing, pose, clothes, colors and light. The hand is anatomically correct: exactly four fingers and one thumb, natural proportions, clean separate fingers. Sharp realistic photo", old, 512, 512, seed + i + 1) { _, _, _ in }
+            guard let drawn = new.cgImage else { continue }
+            let blended = Hands.blend(old: old.pixels, new: Self.pixels(drawn).pixels, size: 512)
+            guard let patch = blended.withUnsafeBufferPointer({ Self.image($0.baseAddress!, 512, 512) })?.cgImage else { continue }
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1
+            let size = CGSize(width: whole.width, height: whole.height), base = UIImage(cgImage: whole), top = UIImage(cgImage: patch)
+            let joined = UIGraphicsImageRenderer(size: size, format: format).image { _ in base.draw(in: CGRect(origin: .zero, size: size)); top.draw(in: place) }
+            if let c = joined.cgImage { whole = c }
+        }
+        // Looked over once more: a hand that cannot be read as a whole hand does not leave the phone's studio.
+        for box in hands where !Hands.whole(whole, near: box) { return nil }
+        return UIImage(cgImage: whole)
+    }
+
+    private static func scaled(_ image: CGImage, _ w: Int, _ h: Int) -> CGImage? {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let size = CGSize(width: w, height: h)
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size)) }.cgImage
+    }
+
     func cancel() { room_paint_cancel() }
 
-    private func run(_ prompt: String, _ hand: Bool, _ seed: Int, _ onProgress: @escaping (String, Int, Int) -> Void) throws -> UIImage {
+    private func run(_ prompt: String, _ ref: (pixels: [UInt8], width: Int, height: Int)?, _ width: Int, _ height: Int, _ seed: Int, _ onProgress: @escaping (String, Int, Int) -> Void) throws -> UIImage {
         let files = PartsStore.files
         let paths = ["draw", "read", "vae"].map { key in files.first { $0.key == key }!.url.path }
-        var ref: (pixels: [UInt8], width: Int, height: Int)?
-        if !hand {
-            guard let url = Persona.face, let face = UIImage(contentsOfFile: url.path)?.cgImage else {
-                throw MindError(errorDescription: "صورة وجهها ناقصة من التطبيق")
-            }
-            ref = Self.pixels(face)
-        }
-        let width = 512, height = 640
         var why = [CChar](repeating: 0, count: 256)
         let box = Unmanaged.passRetained(Progress(onProgress))
         defer { box.release() }
@@ -71,6 +103,69 @@ final class Painter: @unchecked Sendable {
               let cg = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: w * 3, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+/// Where the hands are, and whether they look whole.
+enum Hands {
+    /// Boxes in pixels, from the top left. Small hands are missed in a whole picture, so enlarged parts are searched too.
+    static func find(_ image: CGImage) -> [CGRect] {
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        var views = [CGRect(x: 0, y: 0, width: w, height: h)]
+        for x in [0, w / 4, w / 2] { for y in [0, h / 4, h / 2] { views.append(CGRect(x: x, y: y, width: w / 2, height: h / 2)) } }
+        var found: [CGRect] = []
+        for v in views {
+            guard let part = image.cropping(to: v) else { continue }
+            for hand in look(part) {
+                let xs = hand.map { v.minX + $0.x * v.width }, ys = hand.map { v.minY + (1 - $0.y) * v.height }
+                guard let a = xs.min(), let b = xs.max(), let c = ys.min(), let d = ys.max(), b - a > 6, d - c > 6 else { continue }
+                let box = CGRect(x: a, y: c, width: b - a, height: d - c)
+                let known = found.contains { o in let i = o.intersection(box); return !i.isNull && i.width * i.height > 0.35 * min(o.width * o.height, box.width * box.height) }
+                if !known { found.append(box) }
+            }
+        }
+        return found
+    }
+
+    /// The hand near this place still reads as one, with most of its joints.
+    static func whole(_ image: CGImage, near box: CGRect) -> Bool {
+        let side = max(box.width, box.height) * 2.2
+        let place = CGRect(x: box.midX - side / 2, y: box.midY - side / 2, width: side, height: side).intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard let part = image.cropping(to: place) else { return true }
+        return !look(part).isEmpty
+    }
+
+    private static func look(_ image: CGImage) -> [[CGPoint]] {
+        let request = VNDetectHumanHandPoseRequest()
+        request.maximumHandCount = 4
+        try? VNImageRequestHandler(cgImage: image).perform([request])
+        return (request.results ?? []).compactMap { hand in
+            guard hand.confidence > 0.4, let points = try? hand.recognizedPoints(.all) else { return nil }
+            let sure = points.values.filter { $0.confidence > 0.3 }.map(\.location)
+            return sure.count >= 10 ? sure : nil // a hand around a cup hides some of its joints
+        }
+    }
+
+    /// The new hand in the old picture: colours matched along the edge, and no visible border.
+    static func blend(old: [UInt8], new: [UInt8], size n: Int) -> [UInt8] {
+        var out = old
+        let edge = n / 8
+        var shift = [Float](repeating: 0, count: 3), count: Float = 0
+        for y in stride(from: 0, to: n, by: 2) { for x in stride(from: 0, to: n, by: 2) where x < edge || y < edge || x >= n - edge || y >= n - edge {
+            let i = (y * n + x) * 3
+            for c in 0..<3 { shift[c] += Float(old[i + c]) - Float(new[i + c]) }
+            count += 1
+        } }
+        for c in 0..<3 { shift[c] /= max(count, 1) }
+        let start = Float(n) * 0.07, full = Float(n) * 0.19
+        for y in 0..<n { for x in 0..<n {
+            let near = Float(min(x, y, n - 1 - x, n - 1 - y))
+            let t = min(1, max(0, (near - start) / (full - start))), a = t * t * (3 - 2 * t)
+            guard a > 0 else { continue }
+            let i = (y * n + x) * 3
+            for c in 0..<3 { out[i + c] = UInt8(min(255, max(0, Float(old[i + c]) * (1 - a) + (Float(new[i + c]) + shift[c]) * a))) }
+        } }
+        return out
     }
 }
 
