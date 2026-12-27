@@ -1,0 +1,25 @@
+name: hands
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix: { n: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          pip install -q "mediapipe==0.10.14" pillow "numpy<2"
+          gh release download master-1350-f8259ea -R leejet/stable-diffusion.cpp -p '*Linux-Ubuntu-24.04-x86_64.zip' -D rel; mkdir bin; unzip -q rel/*.zip -d bin
+          g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2"; }
+          g dit.gguf unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g llm.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait
+          python tools/hands.py ${{ matrix.n }} 2>&1 | grep -vE "^(W0|I0|INFO|WARNING)"; ls out
+          gh release create "hands-${{ github.run_number }}" -R "$GITHUB_REPOSITORY" --prerelease -t "Hands ${{ github.run_number }}" -n "Drawing test." 2>/dev/null || true; sleep $((RANDOM % 8))
+          gh release upload "hands-${{ github.run_number }}" out/*.jpg -R "$GITHUB_REPOSITORY" --clobber
