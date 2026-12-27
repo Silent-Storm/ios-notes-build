@@ -514,7 +514,7 @@ final class ChatModel: ObservableObject {
             dropPhotoPlan()
             let now = Int(Date().timeIntervalSince1970)
             guard let picture else {
-                if !asked.isEmpty { problem = "الصورة ما زبطت: الأصابع طلعت غلط ثلاث مرات. اطلبها كمان مرة." }
+                if !asked.isEmpty { problem = "الصورة ما زبطت: الأصابع طلعت غلط كل مرة. اطلبها كمان مرة." }
                 refresh(); return
             }
             let file = try Media.save(picture: picture)

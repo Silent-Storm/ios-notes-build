@@ -32,6 +32,7 @@ final class Painter: @unchecked Sendable {
         guard var whole = image.cgImage else { return nil }
         let hands = Hands.find(whole)
         guard hands.count <= 2 else { return nil } // one person has two
+        for box in hands where Hands.lacksFinger(whole, near: box) { return nil } // large redrawing keeps the count, so the picture itself is drawn anew
         for (i, box) in hands.enumerated() {
             let side = min(max(box.width, box.height, 48) * 1.9, CGFloat(min(whole.width, whole.height)))
             let place = CGRect(x: min(max(box.midX - side / 2, 0), CGFloat(whole.width) - side).rounded(), y: min(max(box.midY - side / 2, 0), CGFloat(whole.height) - side).rounded(), width: side.rounded(.down), height: side.rounded(.down))
@@ -47,7 +48,7 @@ final class Painter: @unchecked Sendable {
             if let c = joined.cgImage { whole = c }
         }
         // Looked over once more: a hand that cannot be read as a whole hand does not leave the phone's studio.
-        for box in hands where !Hands.whole(whole, near: box) { return nil }
+        for box in hands where !Hands.whole(whole, near: box) || Hands.lacksFinger(whole, near: box) { return nil }
         return UIImage(cgImage: whole)
     }
 
@@ -133,6 +134,32 @@ enum Hands {
         let place = CGRect(x: box.midX - side / 2, y: box.midY - side / 2, width: side, height: side).intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
         guard let part = image.cropping(to: place) else { return true }
         return !look(part).isEmpty
+    }
+
+    /// An open hand with three clear, stretched fingers and a fourth the finder has to guess at.
+    static func lacksFinger(_ image: CGImage, near box: CGRect) -> Bool {
+        let side = max(box.width, box.height) * 2.6
+        let place = CGRect(x: box.midX - side / 2, y: box.midY - side / 2, width: side, height: side).intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return missing(image) || (image.cropping(to: place).map(missing) ?? false)
+    }
+
+    private static func missing(_ image: CGImage) -> Bool {
+        let request = VNDetectHumanHandPoseRequest()
+        request.maximumHandCount = 4
+        try? VNImageRequestHandler(cgImage: image).perform([request])
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let fingers: [(VNHumanHandPoseObservation.JointName, VNHumanHandPoseObservation.JointName)] = [(.indexMCP, .indexTip), (.middleMCP, .middleTip), (.ringMCP, .ringTip), (.littleMCP, .littleTip)]
+        return (request.results ?? []).contains { hand in
+            guard hand.confidence > 0.4, let p = try? hand.recognizedPoints(.all), let wrist = p[.wrist]?.location, let middle = p[.middleMCP]?.location else { return false }
+            func far(_ a: CGPoint) -> CGFloat { hypot((a.x - wrist.x) * w, (a.y - wrist.y) * h) }
+            guard far(middle) >= 30 else { return false }
+            var clear = 0, guessed = 0
+            for (root, end) in fingers {
+                guard let a = p[root], let b = p[end] else { return false }
+                if b.confidence < 0.6 { guessed += 1 } else if b.confidence >= 0.85, far(b.location) > 1.45 * far(a.location) { clear += 1 }
+            }
+            return clear == 3 && guessed == 1
+        }
     }
 
     private static func look(_ image: CGImage) -> [[CGPoint]] {
