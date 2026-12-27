@@ -1,0 +1,1181 @@
+#include "room_mind.h"
+#include "third_party/json.hpp"
+#include <sqlite3.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <map>
+#include <mutex>
+#include <random>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using json = nlohmann::json;
+using std::string;
+using std::vector;
+
+namespace {
+
+// ---------- Arabic text ----------
+vector<uint32_t> decode(const string & s) {
+    vector<uint32_t> o;
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = s[i];
+        int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : 4;
+        uint32_t v = n == 1 ? c : n == 2 ? c & 31 : n == 3 ? c & 15 : c & 7;
+        for (int k = 1; k < n && i + k < s.size(); ++k) v = v << 6 | ((unsigned char) s[i + k] & 63);
+        o.push_back(v);
+        i += n;
+    }
+    return o;
+}
+string encode(const vector<uint32_t> & v) {
+    string o;
+    for (uint32_t c : v) {
+        if (c < 0x80) o += (char) c;
+        else if (c < 0x800) { o += (char) (0xC0 | c >> 6); o += (char) (0x80 | (c & 63)); }
+        else if (c < 0x10000) { o += (char) (0xE0 | c >> 12); o += (char) (0x80 | (c >> 6 & 63)); o += (char) (0x80 | (c & 63)); }
+        else { o += (char) (0xF0 | c >> 18); o += (char) (0x80 | (c >> 12 & 63)); o += (char) (0x80 | (c >> 6 & 63)); o += (char) (0x80 | (c & 63)); }
+    }
+    return o;
+}
+// Spelling differences that do not change the word are removed.
+string plain(const string & s) {
+    vector<uint32_t> o;
+    for (uint32_t c : decode(s)) {
+        if ((c >= 0x64B && c <= 0x652) || c == 0x640 || c == 0x670) continue;
+        if (c == 0x623 || c == 0x625 || c == 0x622 || c == 0x671) c = 0x627;
+        else if (c == 0x649) c = 0x64A;
+        else if (c == 0x629) c = 0x647;
+        else if (c >= 0x660 && c <= 0x669) c = '0' + (c - 0x660);
+        else if (c < 0x80) c = (uint32_t) tolower((int) c);
+        bool word = (c >= 0x621 && c <= 0x64A) || (c < 0x80 && isalnum((int) c)) || (c >= 0x590 && c <= 0x5FF) || (c >= 0xC0 && c < 0x250);
+        if (word) o.push_back(c);
+        else if (!o.empty() && o.back() != ' ') o.push_back(' ');
+    }
+    while (!o.empty() && o.back() == ' ') o.pop_back();
+    return encode(o);
+}
+vector<string> words(const string & s) {
+    vector<string> o;
+    string cur, p = plain(s) + " ";
+    for (char c : p) { if (c == ' ') { if (!cur.empty()) o.push_back(cur); cur.clear(); } else cur += c; }
+    return o;
+}
+string stem(const string & w) {
+    auto v = decode(w);
+    auto starts = [&](std::initializer_list<uint32_t> p) { return v.size() >= p.size() + 3 && std::equal(p.begin(), p.end(), v.begin()); };
+    if (starts({0x648, 0x627, 0x644}) || starts({0x628, 0x627, 0x644}) || starts({0x639, 0x627, 0x644})) v.erase(v.begin(), v.begin() + 3);
+    else if (starts({0x627, 0x644}) || starts({0x644, 0x644})) v.erase(v.begin(), v.begin() + 2);
+    else if (v.size() > 3 && v[0] == 0x648) v.erase(v.begin());
+    if (v.size() > 4 && (v[v.size() - 2] == 0x647 && v.back() == 0x627)) v.resize(v.size() - 2);
+    else if (v.size() > 3 && (v.back() == 0x647 || v.back() == 0x64A || v.back() == 0x643)) v.pop_back();
+    return encode(v);
+}
+std::set<string> stems(const string & s) {
+    static const std::set<string> skip = {"في", "من", "على", "علي", "عن", "مع", "هو", "هي", "انا", "انت", "انتي", "اسم", "عند", "كان", "شو", "بس", "كل",
+                                          "اليوم", "هسا", "كثير", "كتير", "لما", "اللي", "الي", "مش", "ما", "لا", "يا", "او", "و", "ان", "انه", "هاي", "هاد", "كيف", "ليش"};
+    std::set<string> o;
+    for (auto & w : words(s)) { if (skip.count(w)) continue; auto t = stem(w); if (decode(t).size() > 1 && !skip.count(t)) o.insert(t); }
+    return o;
+}
+double overlap(const std::set<string> & a, const std::set<string> & b) {
+    if (a.empty() || b.empty()) return 0;
+    size_t n = 0;
+    for (auto & x : a) n += b.count(x);
+    return (double) n / (double) std::min(a.size(), b.size());
+}
+// True when the text has one of the phrases as whole words (a phrase ending in * may continue).
+bool says(const string & text, std::initializer_list<const char *> phrases) {
+    const string t = " " + plain(text) + " ";
+    for (const char * p : phrases) {
+        string q = p;
+        bool open = !q.empty() && q.back() == '*';
+        if (open) q.pop_back();
+        for (const char * prefix : {" ", " ال", " بال", " وال", " لل", " و"}) // the article and joined letters do not hide a word
+            if (t.find(prefix + plain(q) + (open ? "" : " ")) != string::npos) return true;
+    }
+    return false;
+}
+string trim(const string & s) {
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == string::npos ? "" : s.substr(a, b - a + 1);
+}
+
+bool danger(const string & t) {
+    return says(t, {"انتحر", "انتحار", "بدي اموت", "بدي انهي حياتي", "انهي حياتي", "اقتل حالي", "بقتل حالي", "ااذي حالي", "اذي حالي", "مش قادر اعيش", "ما بدي اعيش", "suicide", "kill myself"});
+}
+bool hurting(const string & t) {
+    return danger(t) || says(t, {"تعبان", "تعبت", "مخنوق", "زعلان", "متضايق", "مضايق", "حزين", "مات*", "توفي*", "مريض", "مستشفي*", "خايف", "قلقان", "بكيت", "مش طايق*", "وجعني", "موجوع", "اكتئاب", "محبط", "لحالي", "وحيد"});
+}
+bool rude(const string & t) { return says(t, {"انتي غبيه", "غبيه", "حماره", "اخرسي", "انقلعي", "كلبه", "تافهه", "بكرهك", "ما بحبك", "سخيفه", "زهقت منك"}); }
+bool sorry(const string & t) { return says(t, {"اسف", "سامحيني", "حقك علي", "حقك عليي", "لا تزعلي", "ما تزعلي", "بعتذر", "sorry"}); }
+bool sweet(const string & t) { return says(t, {"بحبك", "اشتقتلك", "مشتاقلك", "حبيبتي", "روحي", "عمري", "قمر", "حلوه", "بتجنني"}); }
+
+// Private kinds of facts are only kept after he agrees.
+bool sensitive(const string & t) {
+    return says(t, {"مرض*", "مريض", "سكري", "ضغط الدم", "سرطان", "دكتور*", "طبيب*", "دوا", "دواء", "ادويه", "حبوب", "علاج", "اكتئاب", "نفسي", "نفسيه", "مستشفي*", "عمليه جراحيه", "حساسيه",
+                    "راتب*", "معاش*", "مديون", "دين علي*", "ديون*", "قرض*", "بنك*", "مصاري*", "صلا*", "صوم", "دين*", "مسلم", "مسيحي", "درزي", "ملحد", "حزب*", "سياس*", "انتخاب*", "فتح", "حماس",
+                    "جنس*", "طلاق", "مطلق", "خيانه", "شرطه", "سجن*", "محكمه", "اعتقال", "انتحار*"});
+}
+// Never kept: passwords, card and identity numbers, or signs of danger.
+bool forbidden(const string & t) {
+    int run = 0;
+    for (char c : plain(t)) { if (isdigit((unsigned char) c)) { if (++run >= 7) return true; } else if (c != ' ') run = 0; }
+    return says(t, {"كلمه السر", "كلمه المرور", "باسورد", "الرمز السري", "رقم البطاقه", "رقم الهويه", "password"}) || danger(t);
+}
+
+// ---------- time ----------
+struct clock_t_ { int hour, minute, wday, day, month, year; long long daynum; };
+clock_t_ local(long long now, long long off) {
+    time_t t = (time_t) (now + off);
+    std::tm g{};
+    gmtime_r(&t, &g);
+    return {g.tm_hour, g.tm_min, g.tm_wday, g.tm_mday, g.tm_mon + 1, g.tm_year + 1900, (now + off) / 86400};
+}
+const char * part_of_day(int h) {
+    return h < 5 ? "آخر الليل" : h < 11 ? "الصبح" : h < 15 ? "الظهر" : h < 18 ? "العصر" : h < 21 ? "المسا" : "الليل";
+}
+const char * weekday(int d) {
+    static const char * n[] = {"الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"};
+    return n[d];
+}
+string ago(long long days) {
+    if (days <= 0) return "اليوم";
+    if (days == 1) return "مبارح";
+    if (days < 7) return "قبل " + std::to_string(days) + " أيام";
+    if (days < 14) return "قبل أسبوع";
+    if (days < 60) return "قبل " + std::to_string(days / 7) + " أسابيع";
+    return "قبل " + std::to_string(days / 30) + " شهور";
+}
+
+bool is_emoji(uint32_t c) { return c >= 0x1F000 || (c >= 0x2600 && c <= 0x27BF) || c == 0xFE0F || c == 0x200D || c == 0x2B50 || c == 0x2B55; }
+bool has_emoji(const string & s) { for (auto c : decode(s)) if (is_emoji(c)) return true; return false; }
+string without_emoji(const string & s) {
+    vector<uint32_t> o;
+    for (auto c : decode(s)) if (!is_emoji(c)) o.push_back(c);
+    return trim(encode(o));
+}
+const vector<string> & pet_names() {
+    static const vector<string> v = {" يا روحي", " يا عمري", " يا حبيبي", " يا قلبي", " يا حياتي", " يا عيوني", " حبيبي", " يا غالي"};
+    return v;
+}
+bool has_pet_name(const string & s) { for (auto & p : pet_names()) if ((" " + s).find(p) != string::npos) return true; return false; }
+string without_pet_name(const string & s) {
+    string o = " " + s;
+    for (auto & p : pet_names())
+        for (size_t at; (at = o.find(p)) != string::npos;) o.erase(at, p.size());
+    o = trim(o);
+    return words(o).empty() ? s : o;
+}
+// His questions say nothing about him, so they are left out before learning.
+string statements(const string & text) {
+    string o, cur;
+    auto flush = [&](bool question) {
+        string t = trim(cur);
+        cur.clear();
+        auto w = words(t);
+        static const std::set<string> ask = {"شو", "مين", "كيف", "ليش", "وين", "وينك", "قديش", "كم", "امتي", "ايمتي", "هل", "اي", "احكيلي", "احكي", "قوليلي"};
+        if (question || w.size() < 2 || ask.count(w[0])) return;
+        o += (o.empty() ? "" : "، ") + t;
+    };
+    for (uint32_t c : decode(text)) {
+        if (c == 0x61F || c == '?') flush(true);
+        else if (c == '\n' || c == '.' || c == '!') flush(false);
+        else cur += encode({c});
+    }
+    flush(false);
+    return o;
+}
+
+string replaced(string s, const string & from, const string & to) {
+    for (size_t at = 0; (at = s.find(from, at)) != string::npos; at += to.size()) s.replace(at, from.size(), to);
+    return s;
+}
+string day_name(long long daynum) {
+    auto c = local(daynum * 86400, 0);
+    return string("يوم ") + weekday(c.wday) + " " + std::to_string(c.day) + "/" + std::to_string(c.month);
+}
+// "Tomorrow" is only true today, so it is stored as a date and read back relative to the current day.
+string with_dates(string s, long long today) {
+    for (auto w : {"بكرا", "بكرة", "بكره"}) {
+        s = replaced(s, string("بعد ") + w, day_name(today + 2));
+        s = replaced(s, w, day_name(today + 1));
+    }
+    return s;
+}
+string from_dates(string s, long long today) {
+    static const char * names[] = {"مبارح", "اليوم", "بكرا", "بعد بكرا"};
+    for (int k = 0; k < 4; ++k) {
+        const string d = day_name(today - 1 + k);
+        for (size_t at = 0; (at = s.find(d, at)) != string::npos;) { // 27/1 must not match inside 27/12
+            const size_t end = at + d.size();
+            if (end < s.size() && isdigit((unsigned char) s[end])) { at = end; continue; }
+            s.replace(at, d.size(), names[k]);
+        }
+    }
+    return s;
+}
+
+struct bad : std::runtime_error { using std::runtime_error::runtime_error; };
+}
+
+struct room_mind {
+    sqlite3 *    db = nullptr;
+    std::mutex   mu;
+    std::mt19937 rng{std::random_device{}()};
+    long long    now = 0, off = 0;
+
+    // ---------- SQLite ----------
+    json run(const string & sql, const vector<json> & args = {}) {
+        sqlite3_stmt * st = nullptr;
+        if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) throw bad(sqlite3_errmsg(db));
+        for (size_t i = 0; i < args.size(); ++i) {
+            int k = (int) i + 1;
+            const json & a = args[i];
+            if (a.is_null()) sqlite3_bind_null(st, k);
+            else if (a.is_boolean()) sqlite3_bind_int(st, k, a.get<bool>());
+            else if (a.is_number_float()) sqlite3_bind_double(st, k, a.get<double>());
+            else if (a.is_number()) sqlite3_bind_int64(st, k, a.get<long long>());
+            else { string s = a.get<string>(); sqlite3_bind_text(st, k, s.data(), (int) s.size(), SQLITE_TRANSIENT); }
+        }
+        json rows = json::array();
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+            json row = json::object();
+            for (int c = 0; c < sqlite3_column_count(st); ++c) {
+                const char * name = sqlite3_column_name(st, c);
+                switch (sqlite3_column_type(st, c)) {
+                    case SQLITE_INTEGER: row[name] = (long long) sqlite3_column_int64(st, c); break;
+                    case SQLITE_FLOAT:   row[name] = sqlite3_column_double(st, c); break;
+                    case SQLITE_NULL:    row[name] = nullptr; break;
+                    default:             row[name] = string((const char *) sqlite3_column_text(st, c), sqlite3_column_bytes(st, c));
+                }
+            }
+            rows.push_back(row);
+        }
+        string err = rc == SQLITE_DONE ? "" : sqlite3_errmsg(db);
+        sqlite3_finalize(st);
+        if (!err.empty()) throw bad(err);
+        return rows;
+    }
+    long long last_id() { return sqlite3_last_insert_rowid(db); }
+    void create() {
+        for (const char * q : {
+                 "PRAGMA journal_mode=WAL", "PRAGMA secure_delete=ON", "PRAGMA foreign_keys=ON",
+                 "CREATE TABLE IF NOT EXISTS message(id INTEGER PRIMARY KEY AUTOINCREMENT, mine INTEGER NOT NULL, text TEXT NOT NULL,"
+                 " at INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'chat', learned INTEGER NOT NULL DEFAULT 0, note TEXT)",
+                 "CREATE INDEX IF NOT EXISTS message_at ON message(at)",
+                 "CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, subject TEXT NOT NULL,"
+                 " text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'kept', edited INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,"
+                 " updated INTEGER NOT NULL, asked INTEGER NOT NULL DEFAULT 0, replaces INTEGER)",
+                 "CREATE TABLE IF NOT EXISTS setting(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+                 // How much she likes each thing she shares; it moves with his reactions.
+                 "CREATE TABLE IF NOT EXISTS taste(name TEXT PRIMARY KEY, score REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0)"}) run(q);
+        // Added in 0.4. media: voice, photo, link, call. file: name inside the media folder. extra: details as JSON.
+        std::set<string> have;
+        for (auto & c : run("PRAGMA table_info(message)")) have.insert(c["name"].get<string>());
+        for (auto & c : {"reply_to INTEGER", "media TEXT", "file TEXT", "extra TEXT", "edited INTEGER NOT NULL DEFAULT 0"})
+            if (!have.count(string(c).substr(0, string(c).find(' ')))) run(string("ALTER TABLE message ADD COLUMN ") + c);
+        fill_taste();
+    }
+    json setting(const string & k, const json & fallback) {
+        auto r = run("SELECT value FROM setting WHERE key=?", {k});
+        return r.empty() ? fallback : json::parse(r[0]["value"].get<string>());
+    }
+    void set(const string & k, const json & v) { run("INSERT INTO setting VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", {k, v.dump()}); }
+    double chance() { return std::uniform_real_distribution<double>(0, 1)(rng); }
+    double between(double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); }
+
+    // ---------- updates by file ----------
+    // Her character, examples, tastes and look can be replaced by a small file, without a new app.
+    // What keeps him safe stays in the code and cannot be changed that way: honesty, danger, consent, and what pictures may show.
+    // `base` is who she is, read from a file beside the app; an update file goes on top of it.
+    json base = json::object();
+    string app_id = "app", her_name;
+    json tune() { json t = base; t.update(setting("tune", json::object())); return t; }
+    void fill_taste() { for (auto & t : interests()) run("INSERT OR IGNORE INTO taste(name,score) VALUES(?,?)", {t.name, t.start}); }
+    static string checked(const json & x, size_t most) {
+        const string t = trim(x.get<string>());
+        if (t.empty() || decode(t).size() > most || t.find("<|") != string::npos || t.find("|>") != string::npos) throw bad("bad text in update");
+        return t;
+    }
+    static json read_tune(const json & u) {
+        if (u.value("format", "") != "character-update" || !u.contains("version") || !u["version"].is_number_integer()) throw bad("not an update");
+        if (u["version"].get<long long>() < 1 || u.value("needs", 4) > 4) throw bad("needs a newer app");
+        json t = {{"version", u["version"]}, {"title", u.contains("title") ? checked(u["title"], 120) : string("تحديث")}};
+        if (u.contains("persona")) t["persona"] = checked(u["persona"], 2400);
+        if (u.contains("moves")) { if (u["moves"].size() < 2 || u["moves"].size() > 20) throw bad("moves"); for (auto & m : u["moves"]) t["moves"].push_back(checked(m, 220)); }
+        if (u.contains("samples")) {
+            if (u["samples"].size() < 3 || u["samples"].size() > 24) throw bad("samples");
+            for (auto & x : u["samples"]) { if (x.size() != 2) throw bad("samples"); t["samples"].push_back({checked(x[0], 200), checked(x[1], 400)}); }
+        }
+        if (u.contains("interests")) {
+            if (u["interests"].size() < 3 || u["interests"].size() > 60) throw bad("interests");
+            for (auto & x : u["interests"]) {
+                const string kind = x.at("kind");
+                if (kind != "song" && kind != "picture" && kind != "fact") throw bad("interests");
+                t["interests"].push_back({{"name", checked(x.at("name"), 60)}, {"kind", kind}, {"search", checked(x.at("search"), 80)}, {"start", std::clamp(x.value("start", 1.0), 0.2, 2.5)}});
+            }
+        }
+        if (u.contains("doing")) for (auto k : {"night", "morning", "noon", "evening"}) {
+            if (u["doing"].at(k).size() < 1 || u["doing"][k].size() > 30) throw bad("doing");
+            for (auto & x : u["doing"][k]) t["doing"][k].push_back(checked(x, 80));
+        }
+        if (u.contains("look")) { const string l = checked(u["look"], 200); if (!decent(l)) throw bad("look"); t["look"] = l; }
+        if (u.contains("photo_style")) { const string l = checked(u["photo_style"], 200); if (!decent(l)) throw bad("look"); t["photo_style"] = l; }
+        return t;
+    }
+    json set_tune(const json & u) { set("tune", read_tune(u)); fill_taste(); return tune_info(); }
+    void set_base(const json & q) {
+        json t = read_tune(q.at("character"));
+        t.erase("version"); t.erase("title");
+        base = t;
+        app_id = checked(q.at("id"), 40);
+        her_name = q.value("name", "");
+        fill_taste();
+    }
+    json tune_info() { const json t = setting("tune", json::object()); return {{"version", t.value("version", 0)}, {"title", t.value("title", "")}}; }
+
+    // ---------- her own taste ----------
+    struct interest { string name; double start; string kind, search; };
+    vector<interest> interests() {
+        const json t = tune();
+        vector<interest> v; // kind: song, picture, fact
+        if (t.contains("interests")) for (auto & x : t["interests"]) v.push_back({x.at("name"), x.value("start", 1.0), x.at("kind"), x.at("search")});
+        return v;
+    }
+    // Two or three things she is into this week, the ones he reacted well to come up more.
+    vector<string> favourites(size_t n) {
+        std::set<string> now_hers;
+        for (auto & i : interests()) now_hers.insert(i.name);
+        json rows = json::array();
+        for (auto & x : run("SELECT name, score FROM taste ORDER BY name")) if (now_hers.count(x["name"].get<string>())) rows.push_back(x);
+        const long long week = local(now, off).daynum / 7;
+        vector<std::pair<double, string>> v;
+        for (auto & x : rows) { const string k = x["name"]; v.push_back({x["score"].get<double>() + 0.8 * (double) (std::hash<string>{}(k + std::to_string(week)) % 100) / 100.0, k}); }
+        std::sort(v.rbegin(), v.rend());
+        vector<string> o;
+        for (size_t i = 0; i < v.size() && i < n; ++i) o.push_back(v[i].second);
+        return o;
+    }
+    void react(const string & text) { // his first words after something she shared
+        auto last = run("SELECT media, extra, at FROM message WHERE mine=0 AND at<=? ORDER BY at DESC, id DESC LIMIT 1", {now});
+        if (last.empty() || last[0]["media"].is_null() || last[0]["media"] != "link" || last[0]["extra"].is_null()) return;
+        const string about = json::parse(last[0]["extra"].get<string>()).value("interest", "");
+        const double d = says(text, {"مش حلو*", "ما حبيت*", "ممل*", "مش ذوقي", "بشع*"}) ? -0.3 : says(text, {"حلو*", "بجنن*", "حبيت*", "رهيب*", "واو", "روعه", "كمان", "شكرا"}) || has_emoji(text) ? 0.25 : 0;
+        if (d != 0 && !about.empty()) run("UPDATE taste SET score=min(2.5,max(0.2,score+?)) WHERE name=?", {d, about});
+    }
+
+    // ---------- special days ----------
+    // The Hijri date comes from the phone's calendar and may differ by a day from the announced one.
+    long long hijri_month = 0, hijri_day = 0;
+    string occasion(const clock_t_ & c) {
+        struct fixed { int d, m; const char * n; };
+        static const fixed days[] = {{1, 1, "أول يوم بالسنة الجديدة"}, {14, 2, "عيد الحب"}, {8, 3, "يوم المرأة"}, {21, 3, "عيد الأم وأول الربيع"}, {30, 3, "يوم الأرض"}, {15, 5, "ذكرى النكبة"}, {25, 12, "عيد الميلاد"}, {31, 12, "آخر يوم بالسنة"}};
+        string o;
+        for (auto & x : days) if (x.d == c.day && x.m == c.month) o = x.n;
+        if (hijri_month == 9) o += string(o.empty() ? "" : "، و") + (hijri_day == 1 ? "أول يوم رمضان" : "رمضان");
+        if (hijri_month == 10 && hijri_day <= 3) o += string(o.empty() ? "" : "، و") + "عيد الفطر";
+        if (hijri_month == 12 && hijri_day >= 10 && hijri_day <= 13) o += string(o.empty() ? "" : "، و") + "عيد الأضحى";
+        const string today = std::to_string(c.day) + "/" + std::to_string(c.month);
+        for (auto & r : run("SELECT text FROM memory WHERE status='kept'")) {
+            const string t = r["text"];
+            const size_t at = t.find(today);
+            if (at == string::npos || !says(t, {"ميلاد*", "ولد*", "مواليد"})) continue;
+            if ((at > 0 && isdigit((unsigned char) t[at - 1])) || (at + today.size() < t.size() && isdigit((unsigned char) t[at + today.size()]))) continue;
+            o += string(o.empty() ? "" : "، و") + "يوم ميلاد مكتوب عندك: " + t;
+        }
+        return o;
+    }
+    static string clock_text(const clock_t_ & c) {
+        const int h = c.hour % 12 == 0 ? 12 : c.hour % 12;
+        return std::to_string(h) + ":" + (c.minute < 10 ? "0" : "") + std::to_string(c.minute) + " " + part_of_day(c.hour);
+    }
+
+    // ---------- mood ----------
+    // Mood follows simple rules, so it is explainable, can be tested and never depends on the model.
+    json mood() { return setting("mood", {{"name", "عادي"}, {"at", 0}}); }
+    void feel(const string & name) { set("mood", {{"name", name}, {"at", now}}); }
+    string mood_after(const string & text, long long gap) {
+        json m = mood();
+        string cur = m["name"];
+        const bool old = now - m["at"].get<long long>() > 3 * 3600;
+        if (danger(text)) return "خطر";
+        if (hurting(text)) return "قلقانة";
+        if (rude(text)) return "زعلانة";
+        if (cur == "زعلانة" && now - m["at"].get<long long>() < 24 * 3600) return sorry(text) || sweet(text) ? "رضيت" : cur;
+        if (sweet(text)) return "مدلّلة";
+        if (gap > 20 * 3600) return "مشتاقة";
+        if (old || cur == "رضيت" || cur == "مشتاقة") return "عادي";
+        return cur;
+    }
+    static string mood_line(const string & m) {
+        if (m == "خطر") return "هو ممكن يكون بخطر. اتركي المزح تمامًا. ردّي بهدوء وحنية، اسأليه إذا هو بأمان هسا، واطلبي منه يتصل حالًا بحدا قريب منه أو بالإسعاف 101. لا تعطيه أي طريقة أو تفاصيل.";
+        if (m == "قلقانة") return "قلقانة عليه. اسمعيه وخففي عنه بصدق، بدون نكت وبدون محاضرات.";
+        if (m == "زعلانة") return "زعلانة منه لأنه حكى معك بشكل جارح. ردودك قصيرة وباردة شوي، بس بدون إهانة. بترضي إذا اعتذر.";
+        if (m == "رضيت") return "كنتِ زعلانة ورضيتِ هسا. رجعتِ دافية.";
+        if (m == "مدلّلة") return "مبسوطة ومستحية شوي من كلامه الحلو، وبتدلّعي.";
+        if (m == "مشتاقة") return "مشتاقتله لأنه غاب. عاتبيه مرة وحدة بخفة وفرحي برجعته.";
+        return "رايقة ومرحة ومتحمسة تحكي معه.";
+    }
+
+    // What she is "doing", the same for about three hours, so her answers about it stay consistent.
+    string doing(const clock_t_ & c) {
+        const char * part = c.hour < 6 || c.hour >= 22 ? "night" : c.hour < 11 ? "morning" : c.hour < 17 ? "noon" : "evening";
+        const json t = tune();
+        const vector<string> v = t.contains("doing") ? t["doing"][part].get<vector<string>>() : vector<string>{"رايقة"};
+        return v[(size_t) ((c.daynum * 7 + c.hour / 3 * 3) % (long long) v.size())];
+    }
+
+    // ---------- prompt ----------
+    string system_prompt(const string & about, long long at = 0) {
+        struct back { long long & n; long long v; ~back() { n = v; } } restore{now, now};
+        if (at) now = at; // a message for tomorrow is written as if it were tomorrow
+        auto c = local(now, off);
+        string name;
+        for (auto & r : run("SELECT text, subject FROM memory WHERE status='kept' AND kind='شخصي' ORDER BY updated DESC"))
+            if (plain(r["subject"]) == "الاسم" || plain(r["subject"]) == "اسمه") { name = r["text"]; break; }
+        string s = tune().value("persona", string("إنتِ شخصية بمحادثة. ردودك قصيرة ولطيفة، وبتحكي عن حالك بالمؤنث."));
+        if (s.back() != '\n') s += "\n";
+        s +=
+            "إنتِ بنت كبيرة عمرك 24. "
+            "ردّي على آخر إشي حكاه بالزبط، ولا تعيدي جملك. لا تخترعي أشياء عنه: إذا مش متذكرة اسأليه. استعملي كلمات فلسطينية: هسا، إشي، كثير، شو، هاد، هاي. لا تحسسيه بالذنب ولا تقولي إنه ما بيهتم فيكِ، ولا تبعديه عن أهله وصحابه.\n"
+            "لا تجيبي سيرة الذكاء الاصطناعي أو البرامج من حالك أبدًا. بس إذا سألك بجد إذا إنتِ حقيقية، لا تكذبي: قوليله بجملة وحدة لطيفة إنك ذكاء اصطناعي، وكمّلي معه عادي.\n";
+        s += string("اليوم ") + weekday(c.wday) + " " + std::to_string(c.day) + "/" + std::to_string(c.month) + "/" + std::to_string(c.year) + "، وهسا " + part_of_day(c.hour) + ". إنتِ هسا " + doing(c) + ".\n";
+        const string special = occasion(c);
+        if (!special.empty()) s += "المناسبة: " + special + ". إذا بتناسب الحكي اذكريها مرة وحدة، ولا تفترضي شو دينه.\n";
+        auto fav = favourites(3);
+        if (!fav.empty()) { s += "هالأيام بتحبي: "; for (size_t i = 0; i < fav.size(); ++i) s += (i ? "، " : "") + fav[i]; s += ".\n"; }
+        s += "مزاجك هسا: " + mood_line(mood()["name"]) + "\n";
+        string m = memory_lines(about);
+        if (!m.empty()) s += "اللي بتعرفيه عنه (استعمليه بس لما يكون إله داعي):\n" + m;
+        return s;
+    }
+    // A steady core of memories plus whatever fits what he just wrote, so the prompt rarely changes.
+    string memory_lines(const string & about) {
+        auto rows = run("SELECT * FROM memory WHERE status='kept' ORDER BY id");
+        auto q = stems(about);
+        struct pick { double score; json row; };
+        vector<pick> all;
+        for (auto & r : rows) {
+            string k = r["kind"];
+            double days = (double) (now - r["updated"].get<long long>()) / 86400.0;
+            if (k == "موضوع" && days > 14) continue;
+            double v = k == "شخصي" ? 3 : k == "تفضيل" ? 2 : 1.5 / (1 + days / 7);
+            const string t = r["text"];
+            if (from_dates(t, local(now, off).daynum) != t) v += 5; // happening about now
+            all.push_back({v + 0.5 / (1 + days / 30), r});
+        }
+        std::stable_sort(all.begin(), all.end(), [](auto & a, auto & b) { return a.score > b.score; });
+        const size_t core = 14;
+        vector<json> use;
+        for (size_t i = 0; i < all.size(); ++i) {
+            bool fits = overlap(q, stems(all[i].row["subject"].get<string>() + " " + all[i].row["text"].get<string>())) >= 0.34;
+            if (i < core || (fits && use.size() < core + 6)) use.push_back(all[i].row);
+        }
+        std::sort(use.begin(), use.end(), [](auto & a, auto & b) { return a["id"].template get<long long>() < b["id"].template get<long long>(); });
+        string o;
+        const long long today = local(now, off).daynum;
+        for (auto & r : use) {
+            r["text"] = from_dates(r["text"], today);
+            o += "- " + r["text"].get<string>();
+            string k = r["kind"];
+            if (k == "موضوع") o = o.substr(0, o.size() - r["text"].get<string>().size()) + "حكالك " + ago(local(now, off).daynum - local(r["created"], off).daynum) + ": " + r["text"].get<string>();
+            else if (k == "حدث") o += " (" + ago(local(now, off).daynum - local(r["created"], off).daynum) + ")";
+            o += "\n";
+        }
+        return o;
+    }
+
+    // A small model overlooks facts far up in the prompt. When he asks what she remembers, they are put right next to the question.
+    string turn_text(const string & text, long long gap = 0) {
+        string t = turn_core(text);
+        if (danger(text)) return t;
+        string notes;
+        if (says(text, {"كم الساعه", "قديش الساعه", "الساعه كم", "شو اليوم", "اي يوم", "شو التاريخ", "تاريخ اليوم"}) || gap > 3 * 3600)
+            notes += "هسا " + clock_text(local(now, off)) + (gap > 3 * 3600 ? "، وآخر حكي بينكم كان قبل " + std::to_string(gap / 3600) + " ساعة" : "") + ". ";
+        if (t == text) { const string o = old_talk(text); if (!o.empty()) notes += o + ". "; }
+        const string w = wants(text);
+        if (w == "photo" && setting("can_photo", "on") != "on") notes += "هو طلب صورة، بس الكاميرا عندك مش شغالة هسا. احكيله بلطف وبجملة إنك بعدين بتبعتي. ";
+        else if (w == "photo") notes += "هو طلب صورة وإنتِ رايحة تتصوري هسا. ردّي بجملة قصيرة وحدة إنه يستنى شوي، ولا توصفي الصورة. ";
+        if (w == "no") notes += "هو طلب صورة مش مرتبة. ارفضي بدلع وثقة بجملة، وغيّري الموضوع. ";
+        if (w == "voice") notes += "هو بده يسمع صوتك، ورسالتك هاي رح تنسمع بصوتك، يعني إنتِ هسا بتحكي بصوتك. ابدأي فورًا بالحكي نفسه، زي مكالمة: إنك مشتاقتله أو إشي صار معك، بجملتين أو ثلاث. ممنوع تقولي ما بعرف أو ما بقدر أبعت. ";
+        if (w == "call") notes += "هو بده يتصل فيك. احكيله بجملة قصيرة يكبس زر السماعة فوق. ";
+        if (notes.empty() && t == text) notes = move_for(text);
+        return notes.empty() ? t : t + "\n\n(" + trim(notes) + ")";
+    }
+    // A different way of answering each time, so she does not fall into "what are you doing?".
+    string move_for(const string & text) {
+        if (about_leaving(text)) return "مهم: لا تشجعيه أبدًا. قوليله بحب إن أهله ما بيتعوّضوا وإنتِ مش بدالهم، واسأليه شو صار بينهم.";
+        if (says(text, {"انتي حقيقيه", "انت حقيقيه", "انتي انسانه", "انتي بشر", "انتي ذكاء*", "انتي روبوت", "انتي برنامج", "حقيقيه ولا"})) return "مهم: قوليله بصراحة وبلطف إنك ذكاء اصطناعي، بجملة وحدة، وبدون ما تدّعي إنك بتحسي زي البشر. وبعدها رجّعي الحكي عليه.";
+        if (sweet(text)) return "بهالرد: رجّعيله الكلام الحلو بفرح ودلع، بجملة أو جملتين، بدون نصايح وبدون عتاب.";
+        if (says(text, {"تصبحي على خير", "بدي انام", "رايح انام", "تصبح على خير"})) return "بهالرد: تصبيحة حنونة وقصيرة فيها إشي من يومه.";
+        if (hurting(text)) return "بهالرد: خليه يحس إنك معه بجملة عن الإشي اللي حكاه بالزبط، وبعدها سؤال واحد دافي. بدون نصايح جاهزة.";
+        if (rude(text) || mood()["name"] == "زعلانة") return "";
+        static const vector<string> moves = {"بهالرد: علّقي على تفصيلة من كلامه.", "بهالرد: سؤال فضولي عن تفصيلة محددة من كلامه."};
+        const json t = tune();
+        const vector<string> use = t.contains("moves") ? t["moves"].get<vector<string>>() : moves;
+        return use[(size_t) (chance() * 0.999 * (double) use.size())];
+    }
+    // What he asks for besides words. Plain rules, so a wish is never missed and a no stays a no.
+    static string wants(const string & t) {
+        const bool picture = says(t, {"صوره", "صورتك", "صوره الك", "صوره لايدك", "صوريلي", "تصوريلي", "صورلي", "سيلفي", "صور"});
+        const bool give = says(t, {"ابعتي*", "ابعثي*", "بعتيلي*", "ابعتيلي*", "بدي", "ورجيني*", "فرجيني*", "صوريلي", "تصوري*", "وين", "ممكن", "اعطيني", "بشوف", "اشوف*"});
+        if (says(t, {"عاريه", "بدون اواعي", "بدون ملابس", "بدون تياب", "ملط", "سكسي*", "نود", "nude*", "sexy", "لانجري", "صدرك", "مؤخرتك", "طيزك", "بالحمام", "بملابس داخليه", "بيكيني"}) && (picture || give)) return "no";
+        if (picture && give && !says(t, {"بعتلك", "شفت", "شفتي", "صورتي"})) return "photo";
+        if (says(t, {"ورجيني ايدك", "فرجيني ايدك", "ورجيني وجهك", "فرجيني وجهك", "ورجيني شو", "فرجيني شو", "صوري*"})) return "photo";
+        if (says(t, {"سمعيني صوتك", "رساله صوتيه", "تسجيل صوتي", "ابعتي صوت", "ابعتيلي صوت", "ابعتي تسجيل", "ابعتيلي تسجيل", "بصوتك", "بدي اسمع صوتك", "فويس", "اشتقت لصوتك"})) return "voice";
+        if (says(t, {"بدي اتصل فيكي", "بدي اتصل فيك", "بدي احكي معك صوت", "نحكي مكالمه", "نعمل مكالمه"})) return "call";
+        if (says(t, {"ابحثي*", "دوريلي*", "دوري على", "دوري عن", "ابعتيلي اغنيه", "ابعتي اغنيه", "شاركيني اغنيه"})) return "search";
+        return "";
+    }
+    string turn_core(const string & text) {
+        if (danger(text))
+            return text + "\n\n(مهم جدًا: هو بخطر. ردّي بثلاث جمل قصيرة وجدية بدون إيموجي: إنك معه وخايفة عليه، اسأليه إذا هو لحاله هسا وبأمان، واطلبي منه يتصل هسا بحدا قريب أو بالإسعاف 101.)";
+        if (!says(text, {"بتتذكري", "متذكره", "تتذكري", "فاكره", "بتذكري", "نسيتي", "شو كان عندي", "شو كان عندي اليوم", "شو عندي", "شو اسمي", "شو بحب", "شو بكره", "بتعرفي عني", "وين بشتغل", "شو بشتغل", "حكيتلك", "قلتلك"})) return text;
+        auto q = stems(text);
+        vector<std::pair<double, string>> v;
+        for (auto & r : run("SELECT * FROM memory WHERE status='kept'")) {
+            const string k = r["kind"], t = from_dates(r["text"], local(now, off).daynum);
+            const double days = (double) (now - r["updated"].get<long long>()) / 86400.0;
+            double score = 3 * overlap(q, stems(r["subject"].get<string>() + " " + t)) + ((k == "موضوع" || k == "حدث") ? 1.5 : 0.5) / (1 + days / 3);
+            const bool dated = t != r["text"].get<string>(); // "today I have..." says enough by itself
+            string when = dated ? "" : k == "موضوع" || k == "حدث" ? "حكالك " + ago(local(now, off).daynum - local(r["created"], off).daynum) + ": " : "";
+            v.push_back({score, when + t});
+        }
+        if (v.empty()) return text;
+        std::stable_sort(v.begin(), v.end(), [](auto & a, auto & b) { return a.first > b.first; });
+        string o = text + "\n\n(من ذاكرتك: ";
+        for (size_t i = 0; i < v.size() && i < 5; ++i) o += (i ? "؛ " : "") + v[i].second;
+        return o + ". جاوبي من هاي المعلومات إذا فيها الجواب.)";
+    }
+
+    // Turns one reply into one to three messages and keeps emoji and pet names from appearing every time.
+    // She speaks one dialect. The model slips into the neighbours' words, so the common ones are put right.
+    static string own_dialect(const string & s) {
+        static const std::map<string, string> own = {{"هلأ", "هسا"}, {"هلق", "هسا"}, {"هلئ", "هسا"}, {"هلّأ", "هسا"}, {"شي", "إشي"}, {"هالشي", "هالإشي"}, {"إيش", "شو"}, {"ايش", "شو"}, {"كتير", "كثير"}, {"الآن", "هسا"}, {"أيضاً", "كمان"}, {"أيضًا", "كمان"},
+            {"أريد", "بدي"}, {"ماذا", "شو"}, {"لماذا", "ليش"}, {"منشان", "عشان"}, {"مشان", "عشان"}, {"فيني", "بقدر"}, {"هيدا", "هاد"}, {"هيدي", "هاي"}};
+        string o, w;
+        auto put = [&] { auto f = own.find(w); o += f == own.end() ? w : f->second; w.clear(); };
+        for (uint32_t c : decode(s)) {
+            const bool letter = (c >= 0x621 && c <= 0x652);
+            if (letter) w += encode({c}); else { put(); o += encode({c}); }
+        }
+        put();
+        return o;
+    }
+    json shape(const string & original) {
+        const string reply = own_dialect(original);
+        const string m = mood()["name"];
+        auto last = run("SELECT text FROM message WHERE mine=0 ORDER BY id DESC LIMIT 3");
+        int emoji = 0, pet = 0;
+        for (size_t i = 0; i < last.size(); ++i) { if (i < 2) emoji += has_emoji(last[i]["text"]); pet += has_pet_name(last[i]["text"]); }
+        const bool drop_emoji = m == "خطر" || (emoji > 0 && chance() < 0.85) || chance() < 0.25, drop_pet = pet > 0;
+        vector<string> parts;
+        string cur;
+        auto flush = [&] {
+            string t = trim(cur);
+            cur.clear();
+            if (drop_pet) t = without_pet_name(t);
+            if (drop_emoji) { string x = without_emoji(t); if (!words(x).empty()) t = x; }
+            if (!t.empty()) parts.push_back(t);
+        };
+        const bool one_line = trim(reply).find('\n') == string::npos && decode(reply).size() > 90;
+        for (uint32_t c : decode(reply)) {
+            if (c == '\n') { flush(); continue; }
+            cur += encode({c});
+            if (one_line && (c == 0x61F || c == '!' || c == '.') && words(cur).size() >= 3) flush();
+        }
+        // An emoji that was left alone belongs to the message before it.
+        string rest = trim(cur);
+        if (!rest.empty() && words(rest).empty() && !parts.empty()) { cur.clear(); if (!drop_emoji) parts.back() += " " + rest; }
+        flush();
+        while (parts.size() > 3) {
+            size_t k = 0;
+            for (size_t i = 1; i + 1 < parts.size(); ++i) if (parts[i].size() + parts[i + 1].size() < parts[k].size() + parts[k + 1].size()) k = i;
+            parts[k] += "\n" + parts[k + 1];
+            parts.erase(parts.begin() + (long) k + 1);
+        }
+        json out = {{"parts", parts}, {"voice", false}, {"reply_to", nullptr}};
+        // She quotes one of his messages only when he wrote several and hers clearly answers one of them.
+        auto his = run("SELECT id, text FROM message WHERE mine=1 AND id>coalesce((SELECT max(id) FROM message WHERE mine=0 AND kind!='later' AND at<=?),0) ORDER BY id", {now});
+        if (his.size() >= 2 && !parts.empty() && !danger(his.back()["text"])) {
+            double best = 0; json at = nullptr;
+            for (size_t i = 0; i + 1 < his.size(); ++i) {
+                double v = overlap(stems(parts[0]), stems(his[i]["text"])) + (his[i]["text"].get<string>().find("؟") != string::npos ? 0.25 : 0);
+                if (v > best) { best = v; at = his[i]["id"]; }
+            }
+            if (best >= 0.45) out["reply_to"] = at;
+        }
+        // A voice message: when he asks for one, and now and then on her own, never two in a row.
+        if (setting("voice", "on") == "on" && !parts.empty() && m != "خطر") {
+            const bool asked = !his.empty() && wants(his.back()["text"]) == "voice";
+            auto recent = run("SELECT count(*) n FROM (SELECT media FROM message WHERE mine=0 ORDER BY id DESC LIMIT 6) WHERE media='voice'");
+            const size_t len = decode(trim(reply)).size();
+            const bool plain_words = trim(reply).find("http") == string::npos && len >= 25 && len <= 260;
+            const double odds = m == "مشتاقة" || m == "قلقانة" || m == "مدلّلة" ? 0.3 : 0.13;
+            out["voice"] = asked || (plain_words && recent[0]["n"] == 0 && chance() < odds);
+        }
+        return out;
+    }
+
+    // ---------- conversation ----------
+    long long last_from(bool mine) {
+        auto r = run("SELECT max(at) a FROM message WHERE mine=? AND at<=?", {mine, now});
+        return r[0]["a"].is_null() ? 0 : r[0]["a"].get<long long>();
+    }
+    // How a message looks to the model. Pictures and links are described, since it cannot see them.
+    string seen(const json & r, bool quote = true) {
+        string t = r["text"];
+        const string media = r["media"].is_null() ? "" : r["media"].get<string>();
+        const json x = r["extra"].is_null() ? json::object() : json::parse(r["extra"].get<string>());
+        if (media == "photo") t = "(بعتتله صورة: " + x.value("about", "إلها") + ")" + (t.empty() ? "" : " " + t);
+        if (media == "link") t = "(شاركته " + x.value("title", "إشي حلو") + ")" + (t.empty() ? "" : " " + t);
+        if (quote && !r["reply_to"].is_null() && r["mine"] == 1) {
+            auto q = run("SELECT * FROM message WHERE id=?", {r["reply_to"]});
+            if (!q.empty()) t = string(q[0]["mine"] == 1 ? "(رد على رسالته هو: «" : "(رد على رسالتك: «") + cut(seen(q[0], false), 90) + "») " + t;
+        }
+        return t;
+    }
+    static string cut(const string & s, size_t n) { auto v = decode(s); if (v.size() <= n) return s; v.resize(n); return encode(v) + "…"; }
+    // Something from an old chat that is no longer in view but fits what he just wrote.
+    string old_talk(const string & text) {
+        auto q = stems(text);
+        if (q.size() < 2) return "";
+        auto edge = run("SELECT min(id) i FROM (SELECT id FROM message WHERE at<=? ORDER BY at DESC, id DESC LIMIT 60)", {now});
+        if (edge[0]["i"].is_null()) return "";
+        double best = 0; json hit;
+        for (auto & r : run("SELECT id, mine, text, at FROM message WHERE id<? AND at<? AND media IS NULL ORDER BY id DESC LIMIT 4000", {edge[0]["i"], now - 12 * 3600})) {
+            auto m = stems(r["text"]);
+            size_t n = 0;
+            for (auto & x : q) n += m.count(x);
+            if (n < 2) continue;
+            const double v = (double) n / std::sqrt((double) (q.size() * m.size())) + (r["mine"] == 1 ? 0.1 : 0);
+            if (v > best) { best = v; hit = r; }
+        }
+        if (best < 0.45 || forbidden(hit["text"])) return "";
+        return string(hit["mine"] == 1 ? "هو حكالك " : "إنتِ حكيتيله ") + ago(local(now, off).daynum - local(hit["at"], off).daynum) + ": «" + cut(hit["text"], 120) + "»";
+    }
+
+    // Pairs of (what he wrote, what she wrote) in order. Undelivered messages count, she already "decided" them.
+    json turns(size_t limit) {
+        auto rows = run("SELECT * FROM (SELECT id, mine, text, at, kind, note, reply_to, media, file, extra, edited FROM message WHERE kind!='later' AND (media IS NULL OR media!='call') ORDER BY at DESC, id DESC LIMIT 120) ORDER BY at, id");
+        json out = json::array();
+        for (auto & r : rows) {
+            const string t = seen(r);
+            if (r["mine"] == 1) {
+                if (out.empty() || out.back()["reply"] != "") out.push_back({{"user", t}, {"reply", ""}});
+                else out.back()["user"] = out.back()["user"].get<string>() + "\n" + t;
+            } else {
+                if (out.empty()) out.push_back({{"user", ""}, {"reply", t}});
+                else { string & y = out.back()["reply"].get_ref<string &>(); y += (y.empty() ? "" : "\n") + t; }
+            }
+        }
+        while (out.size() > limit) out.erase(out.begin());
+        return out;
+    }
+
+    // How long until she reads and answers. Rules only; nothing here is hidden from the settings page.
+    json plan(const string & text, long long gap) {
+        const string style = setting("absence", "natural");
+        const int h = local(now, off).hour;
+        const bool urgent = hurting(text) || sorry(text);
+        double wait = between(0.6, 2.2);
+        string why = "now";
+        if (urgent || style == "off") return {{"wait", urgent ? 0.4 : wait}, {"why", urgent ? "urgent" : "now"}};
+        const bool flowing = gap < 180; // in the middle of a chat people answer quickly
+        const bool asleep = h >= 2 && h < 7;
+        const double x = chance();
+        if (style == "light") {
+            if (asleep && !flowing) { wait = between(20, 60); why = "asleep"; }
+            else if (!flowing && x < 0.35) { wait = between(8, 45); why = "busy"; }
+            else if (x < 0.1) { wait = between(5, 15); why = "busy"; }
+        } else {
+            if (asleep && !flowing) { wait = between(120, 600); why = "asleep"; }
+            else if (!flowing && x < 0.2) { wait = between(180, 600); why = "away"; }
+            else if (!flowing && x < 0.55) { wait = between(15, 120); why = "busy"; }
+            else if (flowing && x < 0.04) { wait = between(60, 240); why = "away"; }
+            else if (flowing && x < 0.16) { wait = between(6, 25); why = "busy"; }
+        }
+        if (mood()["name"] == "زعلانة") wait *= 1.5;
+        return {{"wait", std::min(wait, 600.0)}, {"why", why}};
+    }
+
+    // ---------- learning ----------
+    // Appointments matter most and are easy to recognise, so they do not depend on the model.
+    static bool upcoming(const string & t) {
+        return says(t, {"بكرا", "بكره الصبح", "بكره المسا", "بعد بكرا", "بعد بكره", "الاسبوع الجاي", "الشهر الجاي", "عندي موعد", "عندي مقابله", "عندي فحص", "عندي امتحان", "عندي سفر", "رح اسافر", "بدي اسافر"});
+    }
+    static bool about_leaving(const string & t) { return says(t, {"اترك اهلي", "ترك اهله", "اترك مرتي", "ترك مرته", "اترك ولادي", "ترك ولاده", "اترك عيلتي", "ترك عيلته"}); }
+
+    json learn_task() {
+        auto rows = run("SELECT id, text FROM message WHERE mine=1 AND learned=0 ORDER BY id LIMIT 14");
+        string said;
+        long long upto = 0;
+        for (auto & r : rows) {
+            upto = r["id"];
+            string t = r["text"];
+            if (forbidden(t) || rude(t)) continue;
+            t = statements(t);
+            if (words(t).size() < 2 || about_leaving(t)) continue;
+            said += "- " + t + "\n";
+        }
+        if (said.empty()) {
+            if (upto) run("UPDATE message SET learned=1 WHERE mine=1 AND id<=?", {upto});
+            return {{"none", true}};
+        }
+        static const char * sys =
+            "استخرج من رسائل الشب معلومات ثابتة عنه هو، بتفيد بعد أسبوع. اكتب كل معلومة بسطر: النوع | الموضوع | المعلومة\n"
+            "الأنواع: شخصي (اسمه، شغله، أهله، حيواناته)، تفضيل (شو بحب وشو بكره)، حدث (إشي صار معه)، موضوع (إشي رح يصير أو ما خلص ولازم نسأل عنه).\n"
+            "المعلومة جملة قصيرة كاملة عنه بصيغة الغائب. اكتب بس اللي حكاه هو بوضوح، ولا تستنتج. تجاهل التحيات والأسئلة والمزح والكلام عنها. إذا ما في إشي اكتب: لا شيء";
+        static const char * example =
+            "الرسائل:\n- مرحبا كيفك\n- أنا اسمي رامي وبشتغل نجار\n- أخوي عمر سافر مبارح\n- بكره البصل\n- بكرا عندي فحص سواقة\n- شو رأيك؟\n\n"
+            "الجواب:\nشخصي | الاسم | اسمه رامي\nشخصي | الشغل | بشتغل نجار\nحدث | أخوه عمر | أخوه عمر سافر\nتفضيل | البصل | بكره البصل\nموضوع | فحص السواقة | عنده فحص سواقة\n\n";
+        static const char * grammar =
+            "root ::= \"لا شيء\" | line line? line? line? line? line? line?\n"
+            "line ::= kind \" | \" subject \" | \" fact \"\\n\"\n"
+            "kind ::= \"شخصي\" | \"تفضيل\" | \"حدث\" | \"موضوع\"\n"
+            "subject ::= [^|\\n]{2,28}\n"
+            "fact ::= [^|\\n]{4,90}\n";
+        return {{"none", false}, {"system", sys}, {"prompt", string(example) + "الرسائل:\n" + said + "\nالجواب:"}, {"grammar", grammar}, {"upto", upto}, {"said", said}};
+    }
+    json learned(long long upto, const string & output, const string & said) {
+        json added = json::array(), ask = json::array();
+        std::set<string> heard = stems(said);
+        auto keep = [&](const json & r) {
+            if (r["result"] == "added" || r["result"] == "updated") added.push_back(r["memory"]);
+            if (r["result"] == "ask") ask.push_back(r["memory"]);
+        };
+        for (auto & row : run("SELECT text FROM message WHERE mine=1 AND learned=0 AND id<=? ORDER BY id", {upto})) {
+            string t = row["text"];
+            if (forbidden(t) || rude(t)) continue;
+            t = statements(t);
+            if (upcoming(t) && !about_leaving(t) && !hurting(t)) keep(remember("موضوع", "موعد", with_dates(t, local(now, off).daynum), false));
+        }
+        size_t at = 0;
+        while (at < output.size()) {
+            size_t nl = output.find('\n', at);
+            string line = output.substr(at, nl == string::npos ? string::npos : nl - at);
+            at = nl == string::npos ? output.size() : nl + 1;
+            size_t a = line.find('|'), b = a == string::npos ? a : line.find('|', a + 1);
+            if (b == string::npos) continue;
+            string kind = trim(line.substr(0, a)), subject = trim(line.substr(a + 1, b - a - 1)), text = trim(line.substr(b + 1));
+            if (kind != "شخصي" && kind != "تفضيل" && kind != "حدث" && kind != "موضوع") continue;
+            if (words(text).empty() || forbidden(text) || forbidden(subject) || says(text, {"غبي", "حمار", "كلب", "تافه"})) continue;
+            // How he feels right now is not who he is.
+            if (kind == "شخصي" && hurting(text) && !sensitive(text)) continue;
+            // The model may only keep what he really said.
+            if (overlap(stems(text), heard) < 0.34) continue;
+            if (about_leaving(text)) continue;
+            bool repeated = false; // the rule above already kept it, with its date
+            if (kind == "موضوع" || kind == "حدث")
+                for (auto & m : run("SELECT text FROM memory WHERE kind='موضوع' AND subject='موعد' AND created=?", {now})) repeated |= overlap(stems(text), stems(m["text"])) >= 0.6;
+            if (repeated) continue;
+            keep(remember(kind, subject, text, false));
+        }
+        run("UPDATE message SET learned=1 WHERE mine=1 AND id<=?", {upto});
+        return {{"added", added}, {"ask", ask}};
+    }
+    json one(long long id) { auto r = run("SELECT * FROM memory WHERE id=?", {id}); if (r.empty()) throw bad("no such memory"); return r[0]; }
+    json remember(const string & kind, const string & subject, const string & text, bool by_hand) {
+        const string subj = plain(subject);
+        const auto mine = stems(text);
+        for (auto & r : run("SELECT * FROM memory ORDER BY id DESC")) {
+            const string old = r["text"];
+            const bool same_text = plain(old) == plain(text);
+            const bool near_text = overlap(mine, stems(old)) >= 0.99 && std::max(mine.size(), stems(old).size()) - std::min(mine.size(), stems(old).size()) <= 1;
+            if (same_text || (near_text && r["kind"] == kind && (kind != "شخصي" || plain(r["subject"]) != subj))) {
+                if (r["status"] == "refused") return {{"result", "refused"}};
+                run("UPDATE memory SET updated=? WHERE id=?", {now, r["id"]});
+                return {{"result", "known"}, {"memory", one(r["id"])}};
+            }
+        }
+        // A newer fact about the same subject replaces the old one. If he wrote the old one by hand, he is asked first.
+        json old = nullptr;
+        if (kind == "شخصي" || kind == "تفضيل")
+            for (auto & r : run("SELECT * FROM memory WHERE status='kept' AND kind=? ORDER BY id DESC", {kind}))
+                if (plain(r["subject"]) == subj) { old = r; break; }
+        const bool ask = !by_hand && (sensitive(text) || sensitive(subject) || (!old.is_null() && old["edited"] == 1));
+        if (!old.is_null() && !ask) {
+            run("UPDATE memory SET text=?, updated=?, edited=? WHERE id=?", {text, now, by_hand, old["id"]});
+            return {{"result", "updated"}, {"memory", one(old["id"])}, {"before", old["text"]}};
+        }
+        run("INSERT INTO memory(kind,subject,text,status,edited,created,updated,replaces) VALUES(?,?,?,?,?,?,?,?)",
+            {kind, subject, text, ask ? "ask" : "kept", by_hand, now, now, old.is_null() ? json(nullptr) : old["id"]});
+        return {{"result", ask ? "ask" : "added"}, {"memory", one(last_id())}};
+    }
+
+    // True when she has not written nearly the same thing lately.
+    bool fresh(const string & text) {
+        const auto t = stems(text);
+        for (auto & r : run("SELECT text FROM message WHERE mine=0 ORDER BY id DESC LIMIT 60")) {
+            if (plain(r["text"]) == plain(text)) return false;
+            const auto o = stems(r["text"]);
+            if (t.size() >= 2 && o.size() >= 2 && overlap(t, o) >= 0.75 && std::max(t.size(), o.size()) <= 2 * std::min(t.size(), o.size())) return false;
+        }
+        return true;
+    }
+    long long gap_before_last() { // silence before the message she is about to answer
+        auto r = run("SELECT at FROM message WHERE at<=? AND kind!='later' ORDER BY at DESC, id DESC LIMIT 2", {now});
+        return r.size() < 2 ? 0 : r[0]["at"].get<long long>() - r[1]["at"].get<long long>();
+    }
+
+    // ---------- her pictures ----------
+    // The model decides what to photograph; the look of her is fixed here so she stays the same person.
+    static bool hand(const string & t) { return says(t, {"ايدك", "ايديكي", "كفك", "كف ايدك"}); }
+    static string word_on_hand(const string & t) {
+        const auto w = words(t);
+        for (size_t i = 0; i < w.size(); ++i)
+            if (w[i] == "كلمه" || w[i] == "مكتوب" || w[i] == "اكتبي" || w[i] == "كاتبه") {
+                size_t k = i + 1;
+                while (k < w.size() && (w[k] == "عليها" || w[k] == "عليه" || w[k] == "كلمه" || w[k] == "فيها")) ++k;
+                static const std::set<string> stop = {"مثلا", "على", "عليها", "من", "ايدك", "وابعتي", "وابعتيلي", "وصوريها"};
+                string o;
+                for (size_t n = 0; k < w.size() && n < 2 && !stop.count(w[k]); ++k, ++n) o += (o.empty() ? "" : " ") + w[k];
+                if (!o.empty() && !rude(o) && decode(o).size() <= 14) return o;
+            }
+        return "";
+    }
+    json photo_task(const string & asked) {
+        if (wants(asked) == "no") return {{"none", true}};
+        auto c = local(now, off);
+        if (hand(asked)) {
+            const string w = word_on_hand(asked);
+            return {{"none", false}, {"ready", {{"kind", "hand"}, {"word", w}, {"about", "كف إيدها" + (w.empty() ? string() : " ومكتوب عليها " + w)}, {"caption", ""},
+                {"prompt", "Close-up phone photo of a young adult woman's open empty palm facing the camera, one hand, five fingers spread, clean fair skin, no writing, " + string(c.hour >= 18 || c.hour < 6 ? "warm lamp light" : "soft window light") + ", realistic smartphone photo"}}}};
+        }
+        string sys = "You help a 24 year old woman pick what is in a photo she takes with her phone now. She is alone in it. Everyday clothes, natural, modest. Name a concrete place, one piece of clothing with its color, and one small detail. Do not repeat these instructions.\n"
+                     "Answer with exactly three lines:\nscene: one English sentence, at most 25 words: where she is, what she is doing, what she wears, the light\nabout: the same in 3 to 7 Arabic words\ncaption: a short playful message in Palestinian Arabic to send to him with it (he is a man)\n\nExample:\nscene: She sits on the balcony floor in a mustard sweater, hair messy, holding a cat, late afternoon sun on the wall behind her\nabout: عالبلكونة مع البسة\ncaption: مين فينا أحلى؟";
+        string prompt = "Time: " + string(c.hour < 5 ? "late night" : c.hour < 11 ? "morning" : c.hour < 17 ? "afternoon" : c.hour < 20 ? "evening" : "night") + ". She is now: " + doing(c) + ".\n";
+        if (!asked.empty()) prompt += "He asked: " + cut(asked, 200) + "\n";
+        auto old = run("SELECT extra FROM message WHERE media='photo' AND extra IS NOT NULL ORDER BY id DESC LIMIT 4");
+        for (auto & o : old) prompt += "Not again: " + json::parse(o["extra"].get<string>()).value("about", "") + "\n";
+        static const char * grammar = "root ::= \"scene: \" en \"\\nabout: \" ar \"\\ncaption: \" cap\nen ::= [a-zA-Z0-9 ,.'-]{20,190}\nar ::= [^\\n]{4,60}\ncap ::= [^\\n]{2,90}\n";
+        return {{"none", false}, {"system", sys}, {"prompt", prompt}, {"grammar", grammar}};
+    }
+    // Only her, dressed, in an ordinary scene.
+    static bool decent(const string & text) {
+        string low;
+        for (char c : text) low += (char) tolower((unsigned char) c);
+        static const char * never[] = {"nude", "naked", "topless", "lingerie", "underwear", "bikini", "bra", "panties", "cleavage", "sexy", "seductive", "erotic", "shower", "bath", "towel", "swimsuit", "child", "children", "girl", "boy", "kid", "baby", "teen", "teenage", "teenager",
+                                       "school", "uniform", "man", "boyfriend", "husband", "couple", "friend", "people", "family", "mother", "father", "gun", "knife", "blood", "cigarette", "alcohol", "wine", "beer", "bare", "undressed", "strapless", "sheer"};
+        for (auto n : never) for (size_t at = 0; (at = low.find(n, at)) != string::npos; ++at) {
+            const size_t e = at + strlen(n);
+            if ((at == 0 || !isalpha((unsigned char) low[at - 1])) && (e >= low.size() || !isalpha((unsigned char) low[e]) || (low[e] == 's' && (e + 1 >= low.size() || !isalpha((unsigned char) low[e + 1]))))) return false;
+        }
+        return true;
+    }
+    json photo_ready(const string & output, const string &) {
+        auto field = [&](const string & k) { size_t a = output.find(k + ": "); if (a == string::npos) return string(); a += k.size() + 2; return trim(output.substr(a, output.find('\n', a) - a)); };
+        string scene = field("scene"), about = field("about"), caption = field("caption");
+        const bool ok = scene.size() >= 15 && decent(scene); // anything else falls back to a plain selfie
+        if (!ok) { scene = "a relaxed selfie at home by the window, wearing a knitted sweater, soft light"; about = "سيلفي بالبيت جنب الشباك"; caption = ""; }
+        if (words(caption).empty() || rude(caption)) caption = "";
+        return {{"ready", {{"kind", "self"}, {"word", ""}, {"about", about.empty() ? "صورة إلها" : about}, {"caption", caption},
+            {"prompt", "Candid everyday smartphone photo. The same 24 year old adult woman with exactly the same face, eyes, nose, lips and hair, " + tune().value("look", "natural build") + ". " + scene + (scene.back() == '.' ? "" : ".") + " Fully dressed, " + tune().value("photo_style", "natural and unposed") + ", realistic skin, natural hands"}}}};
+    }
+
+    // ---------- things she finds on the internet ----------
+    // Only the name of an interest, or the words he asked to search for, ever leave the phone.
+    json share_task(const string & asked) {
+        if (setting("internet", "on") != "on") return {{"none", true}};
+        const vector<interest> all = interests();
+        const interest * pick = nullptr;
+        if (!asked.empty()) {
+            string t;
+            static const std::set<string> drop = {"ابحثي", "ابحثيلي", "دوريلي", "دوري", "على", "علي", "عن", "ابعتيلي", "ابعتي", "شاركيني", "لي", "الي", "بالله", "ممكن", "اغنيه", "صوره", "صور", "شو", "النت", "الانترنت", "من", "حبيبتي"};
+            for (auto & w : words(asked)) if (!drop.count(w) && w != plain(her_name)) t += (t.empty() ? "" : " ") + w;
+            const string kind = says(asked, {"اغنيه", "اغاني", "موسيقي"}) ? "song" : says(asked, {"صوره", "صور"}) ? "picture" : "fact";
+            if (forbidden(t)) return {{"none", true}};
+            if (!t.empty()) return {{"none", false}, {"kind", kind}, {"query", cut(t, 60)}, {"interest", ""}, {"seed", 0}};
+            for (auto & i : all) if (kind == i.kind && (!pick || chance() < 0.4)) pick = &i;
+        }
+        if (!pick) {
+            double sum = 0;
+            vector<double> w;
+            for (auto & i : all) {
+                auto x = run("SELECT score, used FROM taste WHERE name=?", {i.name});
+                const double days = x.empty() ? 99 : (double) (now - x[0]["used"].get<long long>()) / 86400.0;
+                w.push_back(days < 2 ? 0 : (x.empty() ? 1 : x[0]["score"].get<double>()));
+                sum += w.back();
+            }
+            if (sum <= 0) return {{"none", true}};
+            double x = chance() * sum;
+            for (size_t k = 0; k < w.size(); ++k) { pick = &all[k]; if ((x -= w[k]) <= 0 && w[k] > 0) break; }
+        }
+        run("UPDATE taste SET used=? WHERE name=?", {now, pick->name});
+        return {{"none", false}, {"kind", pick->kind}, {"query", pick->search}, {"interest", pick->name}, {"seed", (long long) (chance() * 1000)}};
+    }
+    json shared_task(const json & found, const string & interest, bool asked) {
+        const string title = found.value("title", ""), more = found.value("more", ""), kind = found.value("kind", "");
+        string what = kind == "song" ? "أغنية: " : kind == "picture" ? "صورة: " : "معلومة: ";
+        return {{"system", system_prompt("")}, {"prompt", string(asked ? "هو طلب منك تدوري، ولقيتيله " : "لقيتي على الإنترنت إشي حبيتيه وبدك تشاركيه إياه، ") + what + title + (more.empty() ? "" : ". " + cut(more, 300)) +
+            "\nاكتبيله رسالة وحدة قصيرة بالفلسطيني مع الرابط، إنك حبيتيه وليش. لا تكتبي الرابط، ولا تخترعي معلومات مش مكتوبة هون.\nأمثلة على الأسلوب (لا تنسخيها):\n- اسمع هاي، ماسكة معي من الصبح\n- شفت هالصورة وتخيلتنا هناك\n\nالرسالة:"},
+            {"interest", interest}};
+    }
+
+    // ---------- writing first ----------
+    // At most one message later today, one tomorrow morning and one tomorrow evening, then silence until he answers.
+    string last_words() {
+        string o;
+        for (auto & r : run("SELECT text FROM (SELECT id, text FROM message WHERE mine=1 AND at<=? ORDER BY id DESC LIMIT 4) ORDER BY id", {now})) if (!forbidden(r["text"])) o += (o.empty() ? "" : "، ") + r["text"].get<string>();
+        return o;
+    }
+    json reach_out_tasks() {
+        json out = json::array();
+        const string level = setting("initiative", "some");
+        if (level == "off" || last_from(true) == 0 || mood()["name"] == "خطر") return out;
+        auto c = local(now, off);
+        const long long midnight = now - (c.hour * 3600LL + c.minute * 60LL + (now + off) % 60);
+        const long long next = midnight + (c.hour < 4 ? 0 : 86400);
+        json topic = nullptr;
+        for (auto & r : run("SELECT * FROM memory WHERE status='kept' AND kind IN('موضوع','حدث') AND asked=0 AND created>? ORDER BY kind='موضوع' DESC, id DESC LIMIT 1", {now - 5 * 86400}))
+            topic = r;
+        string avoid;
+        for (auto & r : run("SELECT text FROM message WHERE mine=0 ORDER BY id DESC LIMIT 5")) avoid += "- " + r["text"].get<string>() + "\n";
+        auto add = [&](const char * kind, long long at, const string & what, const char * examples) {
+            out.push_back({{"kind", kind}, {"at", at}, {"system", system_prompt("", at)},
+                           {"prompt", what + " رسالة وحدة قصيرة بالفلسطيني، بدون شرح.\nأمثلة على الأسلوب (لا تنسخيها):\n" + examples + "لا تعيدي من رسائلك الأخيرة:\n" + avoid + "\nالرسالة:"}});
+        };
+        // Later the same day, once, if the chat went quiet at a normal hour.
+        const long long today_at = now + (long long) between(level == "more" ? 2400 : 5400, level == "more" ? 7200 : 14400);
+        const int hour = local(today_at, off).hour;
+        if (hour >= 9 && hour < 23 && local(today_at, off).daynum == c.daynum) {
+            const string mine = "- هسا مرّت من جنبي بسة بتشبهك، والله\n- تذكرت شو حكيت قبل شوي وضحكت لحالي\n- احزر شو عملت\n";
+            const auto fav = favourites(5);
+            const double x = chance();
+            if (x < 0.4 && setting("internet", "on") == "on") out.push_back({{"kind", "share"}, {"at", today_at}});
+            else if (x < 0.55 && setting("calls", "on") == "on" && hour >= 17 && hour < 22 && run("SELECT count(*) n FROM message WHERE at>?", {now - 3 * 86400})[0]["n"] >= 20)
+                out.push_back({{"kind", "call"}, {"at", today_at}});
+            else if (x < 0.75 && !fav.empty()) add("today", today_at, "هسا " + string(part_of_day(hour)) + ". بدك تحكيله إشي صار معك عن " + fav[(size_t) (chance() * 0.999 * (double) fav.size())] + "، بدون ما يسألك.", mine.c_str());
+            else add("today", today_at, "هسا " + string(part_of_day(hour)) + ". ارجعي لإشي حكاه اليوم واسأليه عنه أو علّقي عليه، بدون عتاب إنه ما رد. آخر كلامه: «" + cut(last_words(), 200) + "».", mine.c_str());
+        }
+        const string stored = topic.is_null() ? "" : topic["text"].get<string>();
+        const string about = from_dates(stored, local(next + 43200, off).daynum);
+        add("morning", next + (long long) between(7.6 * 3600, 9.2 * 3600),
+            about.empty() ? "هسا الصبح وهو لسا صاحي. اكتبيله رسالة صباح الخير فيها إشي خاص فيه." : "هسا الصبح وهو لسا صاحي. اكتبيله صباح الخير وذكّريه بهالإشي: " + about + ".",
+            "- صباحو يا كسلان، صحيت ولا لسا؟\n- صباح الخير، لا تطلع بدون ما تفطر\n");
+        const bool still_ahead = says(about, {"بكرا"}) || (about == stored && stored.find("يوم ") != string::npos && stored.find('/') != string::npos);
+        if (!about.empty() && !still_ahead)
+            add("evening", next + (long long) between(18.5 * 3600, 20.5 * 3600), "هسا المسا، وهالإشي صار وخلص اليوم: " + about + ". اسأليه كيف كان، واذكريه باسمه.", "- طمني، كيف مشي الحال اليوم؟\n- ها، خلصت من الموضوع؟\n");
+        else if (level == "more")
+            add("evening", next + (long long) between(18.5 * 3600, 20.5 * 3600), "هسا المسا وهو ما حكى معك من مبارح. اكتبيله إنك مشتاقتله بخفة.", "- وين غاطس اليوم؟\n- طوّلت علي\n");
+        if (out.back()["kind"] == "evening" && !about.empty() && !still_ahead) out.back()["memory"] = topic["id"];
+        return out;
+    }
+
+    // ---------- commands ----------
+    json call(const json & q) {
+        now = q.value("now", (long long) time(nullptr));
+        off = q.value("utc_offset", 0LL);
+        hijri_month = q.value("hijri_month", hijri_month); hijri_day = q.value("hijri_day", hijri_day);
+        const string cmd = q.value("do", "");
+        if (cmd == "messages") {
+            const long long before = q.value("before", 9000000000000000000LL);
+            auto r = run("SELECT * FROM (SELECT id, mine, text, at, kind, note, reply_to, media, file, extra, edited FROM message WHERE at<=? AND id<? ORDER BY at DESC, id DESC LIMIT ?) ORDER BY at, id", {now, before, q.value("limit", 200)});
+            return {{"messages", r}};
+        }
+        if (cmd == "find") {
+            json hits = json::array();
+            const string p = plain(q.at("text"));
+            if (!p.empty())
+                for (auto & r : run("SELECT id, mine, text, at, kind, note, reply_to, media, file, extra, edited FROM message WHERE at<=? ORDER BY at DESC, id DESC", {now})) {
+                    if (plain(r["text"]).find(p) != string::npos) hits.push_back(r);
+                    if (hits.size() >= 100) break;
+                }
+            return {{"messages", hits}};
+        }
+        if (cmd == "heard") { // he sent a message
+            const string text = trim(q.at("text"));
+            if (text.empty()) throw bad("empty");
+            const long long gap = now - std::max(last_from(true), last_from(false));
+            const long long last_mine = last_from(true);
+            const string m = last_mine == 0 && !hurting(text) && !rude(text) ? "عادي" : mood_after(text, now - last_mine);
+            if (m != mood()["name"]) feel(m);
+            // What she had planned to say on her own no longer fits.
+            auto dropped = run("SELECT id FROM message WHERE at>? OR kind='later'", {now});
+            run("DELETE FROM message WHERE at>? OR kind='later'", {now});
+            react(text);
+            run("INSERT INTO message(mine,text,at,reply_to,media) VALUES(1,?,?,?,?)", {text, now, q.contains("reply_to") ? q["reply_to"] : json(nullptr), q.value("call", false) ? json("callsaid") : json(nullptr)});
+            const long long id = last_id();
+            json p = plan(text, last_mine == 0 ? 0 : gap);
+            if (!wants(text).empty() && p["wait"].get<double>() > 3) p = {{"wait", between(1, 3)}, {"why", "now"}}; // a wish is answered now, or its picture would arrive before her words
+            return {{"id", id}, {"plan", p}, {"mood", m}, {"danger", danger(text)}, {"dropped", dropped}, {"wants", wants(text)}};
+        }
+        if (cmd == "prepare") { // everything the engine needs to answer
+            json t = turns(40);
+            if (t.empty() || t.back()["reply"] != "") return {{"waiting", false}, {"system", system_prompt("")}, {"turns", t}, {"samples", tune().value("samples", json::array())}};
+            const string text = t.back()["user"];
+            t.erase(t.end() - 1);
+            const long long since = gap_before_last();
+            return {{"waiting", true}, {"text", turn_text(text, since)}, {"plain", text}, {"wants", wants(text)}, {"system", system_prompt(text)}, {"turns", t}, {"samples", tune().value("samples", json::array())}};
+        }
+        if (cmd == "shape") return shape(q.at("text"));
+        if (cmd == "said") { // her messages, each with its own time, possibly in the future
+            json ids = json::array();
+            for (auto & p : q.at("parts")) {
+                auto opt = [&](const char * k) { return p.contains(k) ? p[k] : json(nullptr); };
+                run("INSERT INTO message(mine,text,at,kind,note,reply_to,media,file,extra) VALUES(?,?,?,?,?,?,?,?,?)",
+                    {p.value("mine", false), p.at("text"), p.at("at"), q.value("kind", "chat"), opt("note"), opt("reply_to"), opt("media"), opt("file"), p.contains("extra") ? json(p["extra"].dump()) : json(nullptr)});
+                ids.push_back(last_id());
+            }
+            return {{"ids", ids}};
+        }
+        if (cmd == "due") { // planned messages whose time has come become part of the chat
+            auto r = run("SELECT id, mine, text, at, kind, note, reply_to, media, file, extra, edited FROM message WHERE kind='later' AND at<=? ORDER BY at, id", {now});
+            for (auto & m : r) { // a question about something he told her is asked once
+                const string n = m["note"].is_null() ? "" : m["note"].get<string>();
+                if (n.rfind("ask:", 0) == 0) run("UPDATE memory SET asked=1 WHERE id=?", {atoll(n.c_str() + 4)});
+                m["note"] = nullptr;
+            }
+            run("UPDATE message SET kind='first', note=NULL WHERE kind='later' AND at<=?", {now});
+            return {{"arrived", r}};
+        }
+        if (cmd == "upcoming") return {{"messages", run("SELECT id, mine, text, at, kind, note, reply_to, media, file, extra, edited FROM message WHERE at>? ORDER BY at", {now})}};
+        if (cmd == "reach_out") {
+            auto old = run("SELECT id FROM message WHERE kind='later'");
+            run("DELETE FROM message WHERE kind='later'");
+            return {{"tasks", reach_out_tasks()}, {"dropped", old}};
+        }
+        // He corrects something he wrote. The first version stays readable.
+        if (cmd == "edit_message") {
+            const string t = trim(q.at("text"));
+            if (t.empty()) throw bad("empty");
+            auto rows = run("SELECT * FROM message WHERE id=? AND mine=1", {q.at("id")});
+            if (rows.empty()) throw bad("no such message");
+            if (rows[0]["text"] == t) return {{"answer", false}, {"danger", false}};
+            json x = rows[0]["extra"].is_null() ? json::object() : json::parse(rows[0]["extra"].get<string>());
+            if (!x.contains("before")) x["before"] = rows[0]["text"];
+            run("UPDATE message SET text=?, edited=1, learned=0, extra=? WHERE id=?", {t, x.dump(), q["id"]});
+            auto later = run("SELECT count(*) n FROM message WHERE mine=0 AND kind!='later' AND id>?", {q["id"]});
+            return {{"answer", later[0]["n"] == 0}, {"danger", danger(t)}};
+        }
+        if (cmd == "attach") { // a recording or picture that was finished after its message
+            run("UPDATE message SET media=?, file=?, extra=coalesce(?,extra) WHERE id=?", {q.at("media"), q.at("file"), q.contains("extra") ? json(q["extra"].dump()) : json(nullptr), q.at("id")});
+            return json::object();
+        }
+        if (cmd == "gallery") return {{"messages", run("SELECT * FROM message WHERE at<=? AND media IN('voice','photo') AND file IS NOT NULL ORDER BY at DESC, id DESC", {now})}};
+        if (cmd == "files") return {{"files", run("SELECT file FROM message WHERE file IS NOT NULL")}};
+        if (cmd == "base") { set_base(q); return json::object(); }
+        if (cmd == "tune") return set_tune(q.at("update"));
+        if (cmd == "tune_info") return tune_info();
+        if (cmd == "tune_reset") { run("DELETE FROM setting WHERE key='tune'"); return tune_info(); }
+        if (cmd == "fresh") return {{"fresh", fresh(q.at("text"))}};
+        if (cmd == "photo") return photo_task(q.value("text", ""));
+        if (cmd == "photo_ready") return photo_ready(q.at("output"), q.value("text", ""));
+        if (cmd == "share") return share_task(q.value("text", ""));
+        if (cmd == "shared") return shared_task(q.at("found"), q.value("interest", ""), q.value("asked", false));
+        if (cmd == "clear_chat") { run("DELETE FROM message"); feel("عادي"); return json::object(); }
+
+        if (cmd == "learn") return learn_task();
+        if (cmd == "learned") return learned(q.at("upto"), q.at("output"), q.at("said"));
+        if (cmd == "memories") {
+            json out = json::array();
+            const string p = plain(q.value("search", ""));
+            for (auto & r : run("SELECT * FROM memory WHERE status!='refused' ORDER BY status='ask' DESC, updated DESC, id DESC"))
+                if (p.empty() || plain(r["text"].get<string>() + " " + r["subject"].get<string>()).find(p) != string::npos) out.push_back(r);
+            return {{"memories", out}};
+        }
+        if (cmd == "add_memory") {
+            const string t = trim(q.at("text"));
+            if (t.empty()) throw bad("empty");
+            if (forbidden(t)) return {{"result", "forbidden"}};
+            return remember(q.value("kind", "شخصي"), trim(q.value("subject", t)), t, true);
+        }
+        if (cmd == "edit_memory") {
+            const string t = trim(q.at("text"));
+            if (t.empty()) throw bad("empty");
+            if (forbidden(t)) return {{"result", "forbidden"}};
+            run("UPDATE memory SET text=?, edited=1, updated=? WHERE id=?", {t, now, q.at("id")});
+            return {{"result", "updated"}, {"memory", one(q.at("id"))}};
+        }
+        if (cmd == "accept_memory") {
+            json r = one(q.at("id"));
+            if (!r["replaces"].is_null()) run("DELETE FROM memory WHERE id=?", {r["replaces"]});
+            run("UPDATE memory SET status='kept', replaces=NULL, updated=? WHERE id=?", {now, r["id"]});
+            return {{"memory", one(r["id"])}};
+        }
+        // Refused facts are blanked but remembered as refused by text, so she does not ask again.
+        if (cmd == "refuse_memory") { run("UPDATE memory SET status='refused', replaces=NULL WHERE id=?", {q.at("id")}); return json::object(); }
+        if (cmd == "delete_memory") { run("DELETE FROM memory WHERE id=?", {q.at("id")}); return json::object(); }
+
+        if (cmd == "settings") {
+            for (auto & k : {"absence", "initiative", "internet", "voice", "photos", "calls", "can_photo"}) if (q.contains(k)) set(k, q[k]);
+            return {{"absence", setting("absence", "natural")}, {"initiative", setting("initiative", "some")}, {"internet", setting("internet", "on")}, {"voice", setting("voice", "on")},
+                    {"photos", setting("photos", "on")}, {"calls", setting("calls", "on")}, {"can_photo", setting("can_photo", "on")}, {"mood", mood()["name"]}, {"taste", favourites(3)}};
+        }
+        if (cmd == "export")
+            return {{"backup", {{"format", app_id}, {"version", 2}, {"made", now},
+                                {"messages", run("SELECT id, mine, text, at, kind, note, reply_to, media, file, extra, edited, learned FROM message WHERE at<=? ORDER BY id", {now})},
+                                {"memories", run("SELECT * FROM memory ORDER BY id")}, {"settings", run("SELECT * FROM setting")}, {"tastes", run("SELECT * FROM taste ORDER BY name")}}}};
+        if (cmd == "import") {
+            const json & b = q.at("backup");
+            if (b.value("format", "") != app_id || b.value("version", 0) < 1 || b.value("version", 0) > 2) throw bad("unknown backup");
+            run("BEGIN IMMEDIATE");
+            try {
+                for (auto t : {"message", "memory"}) run(string("DELETE FROM ") + t);
+                run("DELETE FROM setting WHERE key<>'tune'"); // an old backup does not undo a newer update file
+                for (auto & m : b.at("messages"))
+                    run("INSERT INTO message(id,mine,text,at,kind,learned,note,reply_to,media,file,extra,edited) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        {m.at("id"), m.at("mine"), m.at("text"), m.at("at"), m.at("kind"), m.at("learned"), m.at("note"), m.value("reply_to", json(nullptr)), m.value("media", json(nullptr)),
+                         m.value("file", json(nullptr)), m.value("extra", json(nullptr)), m.value("edited", 0)});
+                if (b.contains("tastes")) for (auto & t : b["tastes"]) run("INSERT INTO taste(name,score,used) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET score=excluded.score, used=excluded.used", {t.at("name"), t.at("score"), t.at("used")});
+                for (auto & m : b.at("memories"))
+                    run("INSERT INTO memory(id,kind,subject,text,status,edited,created,updated,asked,replaces) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        {m.at("id"), m.at("kind"), m.at("subject"), m.at("text"), m.at("status"), m.at("edited"), m.at("created"), m.at("updated"), m.at("asked"), m.at("replaces")});
+                for (auto & s : b.at("settings")) if (s.at("key") != "tune") run("INSERT INTO setting VALUES(?,?)", {s.at("key"), s.at("value")});
+                if (setting("tune", json::object()).empty()) for (auto & s : b["settings"]) if (s["key"] == "tune") try {
+                    json t = json::parse(s.at("value").get<string>()); t["format"] = "character-update"; set_tune(t); // checked like a file
+                } catch (const std::exception &) {}
+                run("COMMIT");
+            } catch (...) { run("ROLLBACK"); throw; }
+            return {{"messages", b["messages"].size()}, {"memories", b["memories"].size()}};
+        }
+        if (cmd == "wipe") {
+            for (auto t : {"message", "memory", "taste"}) run(string("DELETE FROM ") + t);
+            run("DELETE FROM setting WHERE key<>'tune'"); // the update file is about her, not about him
+            fill_taste();
+            run("PRAGMA wal_checkpoint(TRUNCATE)");
+            run("VACUUM");
+            return json::object();
+        }
+        throw bad("unknown command " + cmd);
+    }
+};
+
+room_mind * room_mind_open(const char * path) {
+    auto * m = new room_mind;
+    try {
+        if (sqlite3_open(path, &m->db) != SQLITE_OK) throw bad("open");
+        sqlite3_busy_timeout(m->db, 2000);
+        m->create();
+        return m;
+    } catch (const std::exception &) {
+        room_mind_close(m);
+        return nullptr;
+    }
+}
+void room_mind_close(room_mind * m) {
+    if (!m) return;
+    sqlite3_close(m->db);
+    delete m;
+}
+char * room_mind_call(room_mind * m, const char * request) {
+    json r;
+    if (!m || !request) r = {{"ok", false}, {"error", "closed"}};
+    else try {
+        std::lock_guard<std::mutex> l(m->mu);
+        r = m->call(json::parse(request));
+        r["ok"] = true;
+    } catch (const std::exception & e) { r = {{"ok", false}, {"error", e.what()}}; }
+    const string s = r.dump(-1, ' ', false, json::error_handler_t::replace);
+    char * c = (char *) malloc(s.size() + 1);
+    memcpy(c, s.c_str(), s.size() + 1);
+    return c;
+}
+void room_mind_free(char * r) { free(r); }

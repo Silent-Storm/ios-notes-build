@@ -1,0 +1,61 @@
+// ROOM core: a small C interface over llama.cpp, shared by every platform.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct room_engine room_engine;
+
+typedef struct {
+    int32_t  n_ctx;        // context size in tokens
+    int32_t  n_threads;    // CPU threads
+    int32_t  n_gpu_layers; // -1 = all, 0 = CPU only
+    int32_t  max_reply;    // max tokens in one reply
+    float    temperature;
+    uint32_t seed;         // 0 = random
+} room_options;
+
+typedef enum {
+    ROOM_OK = 0,          // finished normally
+    ROOM_CANCELLED = 1,   // stopped by the user
+    ROOM_TRUNCATED = 2,   // hit max_reply or the end of the context
+    ROOM_TOO_LONG = 3,    // the message does not fit in the context
+    ROOM_ERROR = 4        // the engine failed
+} room_status;
+
+typedef struct {
+    int32_t prompt_tokens;
+    int32_t reply_tokens;
+    double  first_token_ms;    // from the call until the first token
+    double  tokens_per_second; // generation only
+    int32_t context_used;
+    int32_t context_size;
+    bool    history_trimmed;   // old turns were dropped to make room
+} room_stats;
+
+typedef void (*room_piece_cb)(const char * utf8, void * user); // always whole UTF-8 characters
+
+room_options  room_default_options(void);
+// The sample exchanges that set her dialect and texting style are built in and never part of the conversation.
+room_engine * room_open(const char * model_path, const char * system_prompt,
+                          room_options opts, char * err, int32_t err_len);
+void           room_close(room_engine * e);
+room_status   room_reply(room_engine * e, const char * user_text,
+                           room_piece_cb cb, void * user, room_stats * stats);
+void           room_cancel(room_engine * e); // safe from any thread
+void           room_reset(room_engine * e);  // forget the conversation
+void           room_set_system(room_engine * e, const char * system_prompt); // cheap when unchanged
+// Replaces the built-in sample exchanges. n = 0 brings them back. Cheap when unchanged.
+void           room_set_samples(room_engine * e, const char * const * users, const char * const * replies, int32_t n);
+// Makes the engine remember exactly these turns. Cheap when it already does. An empty user text means she wrote first.
+void           room_set_history(room_engine * e, const char * const * users, const char * const * replies, int32_t n);
+// One separate task outside the conversation. grammar (GBNF, root "root") may be NULL. The history is kept.
+room_status   room_ask(room_engine * e, const char * system_prompt, const char * prompt, const char * grammar,
+                         float temperature, int32_t max_tokens, room_piece_cb cb, void * user);
+int32_t        room_describe(room_engine * e, char * buf, int32_t len);
+
+#ifdef __cplusplus
+}
+#endif

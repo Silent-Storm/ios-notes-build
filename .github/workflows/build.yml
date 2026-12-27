@@ -1,0 +1,95 @@
+name: build
+on:
+  workflow_dispatch: # only by hand: every minute counts
+concurrency: { group: "${{ github.workflow }}", cancel-in-progress: true }
+permissions:
+  contents: write
+env:
+  LLAMA_TAG: b13721
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
+      - name: Read the app code against the real iPhone libraries first # a mistake costs one minute here instead of an hour
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -o pipefail
+          gh release download v1.8.2 -R ggml-org/whisper.cpp -p '*xcframework.zip' -D build/early --clobber
+          unzip -qo build/early/*.zip -d build/early
+          W=$(dirname "$(find build/early -path '*ios-arm64/whisper.framework' -type d | head -1)")
+          xcrun -sdk iphoneos swiftc -typecheck -swift-version 5 -parse-as-library -module-name Room -target arm64-apple-ios17.0 -F "$W" \
+            -import-objc-header ios/App/Bridge.h -Xcc -Icore ios/App/*.swift 2>&1 | tee build/early/log.txt | grep -E "error|warning" || true
+          ! grep -q "error:" build/early/log.txt
+      - id: libs
+        uses: actions/cache/restore@v4
+        with: { path: "vendor/include\nvendor/lib-*", key: "llama2-${{ env.LLAMA_TAG }}-${{ hashFiles('scripts/build-llama-ios.sh') }}" }
+      - if: steps.libs.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 -b "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp ../llama
+          ./scripts/build-llama-ios.sh ../llama
+      - if: steps.libs.outputs.cache-hit != 'true' # kept at once, so a later mistake does not cost the build again
+        uses: actions/cache/save@v4
+        with: { path: "vendor/include\nvendor/lib-*", key: "${{ steps.libs.outputs.cache-primary-key }}" }
+      - id: parts
+        uses: actions/cache/restore@v4
+        with: { path: vendor/parts, key: "parts-${{ hashFiles('scripts/get-parts-ios.sh') }}" }
+      - if: steps.parts.outputs.cache-hit != 'true'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./scripts/get-parts-ios.sh
+      - if: steps.parts.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with: { path: vendor/parts, key: "${{ steps.parts.outputs.cache-primary-key }}" }
+      - run: |
+          python3 - <<'P'
+          import plistlib, glob
+          for f in glob.glob("vendor/parts/*.xcframework/Info.plist"): # the debug symbols were left out to save space
+              d = plistlib.load(open(f, "rb")); [x.pop("DebugSymbolsPath", None) for x in d["AvailableLibraries"]]; plistlib.dump(d, open(f, "wb"))
+          P
+      - id: voice
+        uses: actions/cache/restore@v4
+        with: { path: vendor/voice, key: "voice-${{ hashFiles('scripts/get-voice.sh') }}" }
+      - if: steps.voice.outputs.cache-hit != 'true'
+        run: ./scripts/get-voice.sh
+      - if: steps.voice.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with: { path: vendor/voice, key: "${{ steps.voice.outputs.cache-primary-key }}" }
+      - run: cp core/voice/room_text.py vendor/voice/scripts/
+      - name: Build the app
+        run: |
+          set -o pipefail
+          command -v xcodegen || brew install -q xcodegen
+          cd ios && xcodegen generate
+          xcodebuild -project Room.xcodeproj -scheme Room -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath ../build/dd CODE_SIGNING_ALLOWED=NO build \
+            | grep -E "error:|warning: .*App/|BUILD|ld:|Undefined|_[a-z]+.*referenced"
+      - name: Package
+        run: |
+          mkdir -p out/Payload && cp -R build/dd/Build/Products/Release-iphoneos/Room.app out/Payload/
+          ./scripts/pack-app.sh out/Payload/Room.app iphoneos
+          plutil -p out/Payload/Room.app/Info.plist
+          cd out && zip -qry Room-0.4.ipa Payload && ls -l Room-0.4.ipa
+      - name: Publish the empty app
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "build-${{ github.run_number }}" out/Room-0.4.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" -t "Build ${{ github.run_number }}" -n "Unsigned, empty app."
+      - name: Run it in a simulated iPhone
+        run: |
+          set -o pipefail
+          cd ios && xcodebuild -project Room.xcodeproj -scheme Room -configuration Release -sdk iphonesimulator ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath ../build/dds CODE_SIGNING_ALLOWED=NO build | grep -E "error:|BUILD|ld:|Undefined"
+          cd .. && APP=build/dds/Build/Products/Release-iphonesimulator/Room.app
+          ./scripts/pack-app.sh $APP iphonesimulator
+          for f in $APP/Frameworks/*.framework; do codesign -f -s - $f 2>/dev/null; done; codesign -f -s - $APP
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for r in sorted(d) for x in d[r] if 'iOS' in r and 'iPhone' in x['name']][-1])")
+          xcrun simctl boot $ID; xcrun simctl bootstatus $ID -b >/dev/null
+          xcrun simctl install $ID $APP
+          (xcrun simctl launch --console-pty $ID com.silentstorm.room -selftest > selftest.txt 2>&1 & P=$!; for i in $(seq 1 180); do grep -q "SELFTEST DONE" selftest.txt && break; sleep 1; done; kill $P 2>/dev/null || true)
+          grep -a SELFTEST selftest.txt || tail -c 3000 selftest.txt
+          xcrun simctl launch $ID com.silentstorm.room; sleep 8; xcrun simctl io $ID screenshot start.png
+          xcrun simctl spawn $ID launchctl list | grep -q com.silentstorm.room && echo "APP STAYS OPEN"
+          grep -aq "SELFTEST DONE 0 failed" selftest.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "simulator", path: "*.png", retention-days: 7, if-no-files-found: ignore }

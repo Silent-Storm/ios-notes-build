@@ -1,0 +1,113 @@
+import Foundation
+
+struct ReplyStats {
+    var status: room_status
+    var raw: room_stats
+}
+
+private final class PieceBox {
+    let send: (String) -> Void
+    init(_ send: @escaping (String) -> Void) { self.send = send }
+}
+
+/// Runs the C engine on its own queue. Only `cancel` may be called while a reply is running.
+final class Engine: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "room.engine", qos: .userInitiated)
+    private let lock = NSLock()
+    private var handle: OpaquePointer?
+
+    func open(path: String) async throws -> String {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<String, Error>) in
+            queue.async {
+                self.closeNow()
+                var options = room_default_options()
+                options.seed = UInt32.random(in: 1...UInt32.max - 1)
+                var error = [CChar](repeating: 0, count: 128)
+                guard let opened = room_open(path, "", options, &error, Int32(error.count)) else {
+                    done.resume(throwing: EngineError(code: String(cString: error)))
+                    return
+                }
+                self.lock.lock(); self.handle = opened; self.lock.unlock()
+                var name = [CChar](repeating: 0, count: 128)
+                _ = room_describe(opened, &name, Int32(name.count))
+                done.resume(returning: String(cString: name))
+            }
+        }
+    }
+
+    /// Brings the engine in line with the mind, then answers.
+    func reply(to text: String, system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)],
+               onPiece: @escaping (String) -> Void) async -> ReplyStats {
+        await withCheckedContinuation { (done: CheckedContinuation<ReplyStats, Never>) in
+            queue.async {
+                var stats = room_stats()
+                guard let handle = self.handle else {
+                    done.resume(returning: ReplyStats(status: ROOM_ERROR, raw: stats))
+                    return
+                }
+                Self.withPairs(samples) { room_set_samples(handle, $0, $1, $2) }
+                room_set_system(handle, system)
+                Self.withPairs(turns) { room_set_history(handle, $0, $1, $2) }
+
+                let box = Unmanaged.passRetained(PieceBox(onPiece))
+                let status = room_reply(handle, text, Self.forward, box.toOpaque(), &stats)
+                box.release()
+                done.resume(returning: ReplyStats(status: status, raw: stats))
+            }
+        }
+    }
+
+    private static func withPairs(_ pairs: [(user: String, reply: String)], _ use: ([UnsafePointer<CChar>?], [UnsafePointer<CChar>?], Int32) -> Void) {
+        let users = pairs.map { strdup($0.user) }, replies = pairs.map { strdup($0.reply) }
+        defer { (users + replies).forEach { free($0) } }
+        use(users.map { UnsafePointer($0) }, replies.map { UnsafePointer($0) }, Int32(pairs.count))
+    }
+
+    /// A separate task that never becomes part of the conversation.
+    func ask(system: String, prompt: String, grammar: String?, temperature: Float, limit: Int32,
+             onPiece: (@Sendable () -> Void)? = nil) async -> (status: room_status, text: String) {
+        await withCheckedContinuation { (done: CheckedContinuation<(status: room_status, text: String), Never>) in
+            queue.async {
+                guard let handle = self.handle else { done.resume(returning: (ROOM_ERROR, "")); return }
+                var text = ""
+                let box = Unmanaged.passRetained(PieceBox { text += $0; onPiece?() })
+                let status = room_ask(handle, system, prompt, grammar, temperature, limit, Self.forward, box.toOpaque())
+                box.release()
+                done.resume(returning: (status, text))
+            }
+        }
+    }
+
+    private static let forward: room_piece_cb = { piece, user in
+        guard let piece, let user else { return }
+        Unmanaged<PieceBox>.fromOpaque(user).takeUnretainedValue().send(String(cString: piece))
+    }
+
+    func cancel() {
+        lock.lock(); defer { lock.unlock() }
+        if let handle { room_cancel(handle) }
+    }
+
+    func close() async {
+        cancel()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async { self.closeNow(); done.resume() }
+        }
+    }
+
+    private func closeNow() {
+        lock.lock(); let old = handle; handle = nil; lock.unlock()
+        if let old { room_close(old) }
+    }
+}
+
+struct EngineError: LocalizedError {
+    let code: String
+    var errorDescription: String? {
+        switch code {
+        case "unsupported_model": return "هذا النموذج غير مدعوم في التجربة. استعمل Gemma 4 أو Qwen."
+        case "context_failed": return "ما في ذاكرة كافية. سكّر التطبيقات الثانية وجرّب مرة ثانية."
+        default: return "ما قدرت أفتح ملف النموذج. ممكن يكون ناقص، أو الذاكرة ما بتكفي."
+        }
+    }
+}

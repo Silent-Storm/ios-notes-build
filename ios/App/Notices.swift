@@ -1,0 +1,59 @@
+import Foundation
+import UserNotifications
+
+/// Local notifications for messages that arrive while the app is closed. Nothing goes through a server.
+final class Notices: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = Notices()
+    private let center = UNUserNotificationCenter.current()
+
+    func start() { center.delegate = self }
+
+    func askOnce() {
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .notDetermined else { return }
+            self.center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        }
+    }
+
+    func allowed() async -> Bool {
+        let status = await center.notificationSettings().authorizationStatus
+        return status == .authorized || status == .provisional
+    }
+
+    func plan(id: Int, text: String, at: Int, call: Bool = false) {
+        let seconds = Double(at) - Date().timeIntervalSince1970
+        guard seconds > 0.5 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = Persona.name
+        content.body = text
+        content.sound = .default
+        if call { content.userInfo = ["call": id] }
+        content.threadIdentifier = "room"
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
+        center.add(UNNotificationRequest(identifier: "m\(id)", content: content, trigger: trigger))
+    }
+
+    func cancel(_ ids: [Int]) {
+        guard !ids.isEmpty else { return }
+        center.removePendingNotificationRequests(withIdentifiers: ids.map { "m\($0)" })
+    }
+
+    func cancelAll() { center.removeAllPendingNotificationRequests(); clearDelivered() }
+    func clearDelivered() { center.removeAllDeliveredNotifications() }
+
+    // While the chat is open the message simply appears there.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        Task { @MainActor in ChatModel.shared.refresh() }
+        done([])
+    }
+
+    // Her call arrives as a notification; touching it opens the call screen.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler done: @escaping () -> Void) {
+        if response.notification.request.content.userInfo["call"] != nil {
+            Task { @MainActor in CallModel.shared.ring() }
+        }
+        done()
+    }
+}
