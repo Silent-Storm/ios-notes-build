@@ -70,10 +70,10 @@ jobs:
           mkdir -p out/Payload && cp -R build/dd/Build/Products/Release-iphoneos/Room.app out/Payload/
           ./scripts/pack-app.sh out/Payload/Room.app iphoneos
           plutil -p out/Payload/Room.app/Info.plist
-          cd out && zip -qry Room-0.4.ipa Payload && ls -l Room-0.4.ipa
+          cd out && zip -qry Room-0.4.1.ipa Payload && ls -l Room-0.4.1.ipa
       - name: Publish the empty app
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "build-${{ github.run_number }}" out/Room-0.4.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" -t "Build ${{ github.run_number }}" -n "Unsigned, empty app."
+        run: gh release create "build-${{ github.run_number }}" out/Room-0.4.1.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" -t "Build ${{ github.run_number }}" -n "Unsigned, empty app."
       - name: Run it in a simulated iPhone
         run: |
           set -o pipefail

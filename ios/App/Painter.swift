@@ -163,7 +163,7 @@ enum Hands {
             let t = min(1, max(0, (near - start) / (full - start))), a = t * t * (3 - 2 * t)
             guard a > 0 else { continue }
             let i = (y * n + x) * 3
-            for c in 0..<3 { out[i + c] = UInt8(min(255, max(0, Float(old[i + c]) * (1 - a) + (Float(new[i + c]) + shift[c]) * a))) }
+            for c in 0..<3 { out[i + c] = UInt8(min(255, max(0, Float(old[i + c]) * (1 - a) + (Float(new[i + c]) + shift[c]) * a).rounded())) }
         } }
         return out
     }

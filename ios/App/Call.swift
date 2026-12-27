@@ -305,7 +305,7 @@ final class CallModel: ObservableObject {
     struct Cutter {
         private(set) var level: Float = 0
         private var before: [Float] = [], sound: [Float] = [], rest: [Float] = [], recent: [Float] = []
-        private var loudRun = 0, quietRun = 0, voiced = 0, speaking = false
+        private var loudRun = 0, quietRun = 0, voiced = 0, speaking = false, room: Float = 0.004
         private let block = 480 // 30 ms
 
         mutating func clear() { before = []; sound = []; rest = []; loudRun = 0; quietRun = 0; voiced = 0; speaking = false }
@@ -323,13 +323,14 @@ final class CallModel: ObservableObject {
                 let power = (b.reduce(0) { $0 + $1 * $1 } / Float(block)).squareRoot()
                 recent.append(power)
                 if recent.count > 100 { recent.removeFirst() } // three seconds
-                let sorted = recent.sorted(), room = sorted[sorted.count / 10]
+                // While he speaks his own soft sounds are not the noise of the room, unless it goes on suspiciously long.
+                if !speaking || sound.count > 16_000 * 8 { let sorted = recent.sorted(); room = sorted[sorted.count / 10] }
                 level = min(1, max(0, power - room) * 12)
                 let loud = power > max(0.009, room * 2.4)
                 if speaking {
                     sound += b
                     if loud { voiced += 1; quietRun = 0 } else { quietRun += 1 }
-                    if quietRun >= 22 || sound.count > 16_000 * 25 { // 0.66 s without speech
+                    if quietRun >= (voiced < 40 ? 30 : 25) || sound.count > 16_000 * 25 { // 0.75 s without speech, a little more after only a word or two
                         let done = sound, enough = voiced >= 8
                         clear()
                         return enough ? done : nil // shorter than a quarter of a second of voice is a knock or a cough
