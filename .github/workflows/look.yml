@@ -1,0 +1,13 @@
+name: look
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir p && gh release download hands-2 -R "$GITHUB_REPOSITORY" -D p && swiftc -O tools/look.swift -o look && ./look p/*.jpg
