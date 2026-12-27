@@ -16,7 +16,7 @@ jobs:
         with: { python-version: "3.11" }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          pip install -q "mediapipe==0.10.14" pillow "numpy<2"
+          pip install -q "mediapipe==0.10.21" pillow "numpy<2"
           gh release download master-1350-f8259ea -R leejet/stable-diffusion.cpp -p '*Linux-Ubuntu-24.04-x86_64.zip' -D rel; mkdir bin; unzip -q rel/*.zip -d bin
           g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2"; }
           g dit.gguf unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g llm.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait
