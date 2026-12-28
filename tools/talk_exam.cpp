@@ -58,10 +58,10 @@ int main(int argc, char ** argv) {
             T += 3; call({{"do", "said"}, {"parts", parts}}); T += 40;
         }
         if (c == 1 || c == 3 || c == 5 || c == 7 || c == 8 || c == 18) { // what she writes when he is silent
-            auto weigh = [&](const json & t, const char * kind) { json d = json::array(); for (int i = 0; i < 3; ++i) d.push_back(ask(t, 0.85f, 60)); auto r = call({{"do", "first"}, {"texts", d}, {"kind", kind}}); for (auto & x : d) { string o = x; for (auto & ch : o) if (ch == '\n') ch = '|'; printf("       %s\n", o.c_str()); } printf("%s%s  %s\n", kind, r["own"] == true ? "" : " (ready line)", r["parts"].dump().c_str()); };
+            auto weigh = [&](const json & t, const char * kind) { json d = json::array(); for (int i = 0; i < 3; ++i) d.push_back(ask(t, 0.85f, 60)); auto r = call({{"do", "first"}, {"texts", d}, {"kind", t.value("list", string(kind))}}); for (auto & x : d) { string o = x; for (auto & ch : o) if (ch == '\n') ch = '|'; printf("       %s\n", o.c_str()); } printf("%s%s  %s\n", kind, r["own"] == true ? "" : " (ready line)", r["parts"].dump().c_str()); };
             auto nu = call({{"do", "nudge"}}); if (nu["none"] == false) weigh(nu, "nudge");
-            T += 70; for (auto & t : call({{"do", "reach_out"}})["tasks"]) if (t.contains("prompt")) weigh(t, t["kind"].get<string>().c_str()); else printf("%s\n", t["kind"].get<string>().c_str());
-            auto co = call({{"do", "call_open"}}); printf("CALL %s\n", ask(co, 0.8f, 40).c_str());
+            T += 5 * 3600; const json ro = call({{"do", "reach_out"}}); for (auto & t : ro["tasks"]) if (t.contains("prompt")) weigh(t, t["kind"].get<string>().c_str()); else printf("%s\n", t["kind"].get<string>().c_str());
+            auto co = call({{"do", "call_open"}}); printf("CALL %s\n", co.contains("line") ? co["line"].get<string>().c_str() : "?");
         }
         room_mind_close(m);
     }

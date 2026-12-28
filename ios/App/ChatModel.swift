@@ -199,9 +199,13 @@ final class ChatModel: ObservableObject {
         guard let system = task["system"] as? String, let prompt = task["prompt"] as? String, (try? await quiet.open(path: file.path, graphics: false)) != nil else { return }
         let texts = await drafts(quiet, system, prompt, 2)
         await quiet.close()
-        guard !active, let parts = (try? mind.call("first", ["texts": texts, "kind": "soon"]))?["parts"] as? [String], !parts.isEmpty else { return }
+        guard !active, let parts = (try? mind.call("first", ["texts": texts, "kind": task["list"] ?? "soon"]))?["parts"] as? [String], !parts.isEmpty else { return }
         let at = Int(Date().timeIntervalSince1970) + 2
-        let stored: [JSON] = parts.prefix(2).enumerated().map { ["text": $1, "at": at + $0 * 5] }
+        let stored: [JSON] = parts.prefix(2).enumerated().map { i, part in
+            var one: JSON = ["text": part, "at": at + i * 5]
+            if i == 0, let note = task["note"] as? String { one["note"] = note }
+            return one
+        }
         for (i, id) in ids((try? mind.call("said", ["parts": stored, "kind": "moment"]))?["ids"]).enumerated() { Notices.shared.plan(id: id, text: parts[i], at: at + i * 5) }
     }
 
@@ -703,7 +707,9 @@ final class ChatModel: ObservableObject {
 
     /// Her first words when a call opens, different each time.
     func callGreeting(hers: Bool) async -> String? {
-        guard let task = try? mind.call("call_open", ["hers": hers]), let system = task["system"] as? String, let prompt = task["prompt"] as? String else { return nil }
+        guard let task = try? mind.call("call_open", ["hers": hers]) else { return nil }
+        if let line = task["line"] as? String { return try? keepCallWords(line) }
+        guard let system = task["system"] as? String, let prompt = task["prompt"] as? String else { return nil }
         let r = await engine.ask(system: system, prompt: prompt, grammar: nil, temperature: 0.8, limit: 40)
         guard r.status == ROOM_OK || r.status == ROOM_TRUNCATED else { return nil }
         return try? keepCallWords(r.text)
@@ -861,7 +867,7 @@ final class ChatModel: ObservableObject {
                 guard await pause(self.number(task["wait"]) ?? 120) else { return }
                 guard self.phase == .ready, self.active, !self.inCall, self.answering == nil, self.painting == nil, !self.typing else { return }
                 let texts = await self.drafts(self.engine, system, prompt, 3)
-                guard !Task.isCancelled, let parts = (try? self.mind.call("first", ["texts": texts, "kind": "nudge"]))?["parts"] as? [String], let first = parts.first else { return }
+                guard !Task.isCancelled, let parts = (try? self.mind.call("first", ["texts": texts, "kind": task["list"] ?? "nudge"]))?["parts"] as? [String], let first = parts.first else { return }
                 self.writing = true; self.showTyping()
                 let ok = await pause(self.typingTime(first))
                 self.writing = false
@@ -903,11 +909,11 @@ final class ChatModel: ObservableObject {
             guard let system = task["system"] as? String, let prompt = task["prompt"] as? String else { continue }
             let texts = await drafts(engine, system, prompt, 3)
             guard !Task.isCancelled else { return }
-            let parts = (try mind.call("first", ["texts": texts, "kind": kind])["parts"] as? [String] ?? []).prefix(2)
+            let parts = (try mind.call("first", ["texts": texts, "kind": task["list"] ?? kind])["parts"] as? [String] ?? []).prefix(2)
             guard !parts.isEmpty else { continue }
             let stored: [JSON] = parts.enumerated().map { i, part in
                 var one: JSON = ["text": part, "at": at + i * 4]
-                if i == 0, let memory = task["memory"] as? Int { one["note"] = "ask:\(memory)" }
+                if i == 0, let note = task["note"] as? String { one["note"] = note }
                 return one
             }
             let saved = ids(try mind.call("said", ["parts": stored, "kind": "later"])["ids"])
