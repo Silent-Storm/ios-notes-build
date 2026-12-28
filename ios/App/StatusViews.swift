@@ -65,7 +65,8 @@ struct StatusView: View {
                 .foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8)
             }
         }
-        .onAppear { at = list.firstIndex { !$0.seen && !$0.mine } ?? 0; look() }
+        .onAppear { guard !list.isEmpty else { dismiss(); return }; at = list.firstIndex { !$0.seen && !$0.mine } ?? 0; look() }
+        .onChange(of: list.count) { if list.isEmpty { dismiss() } else if at >= list.count { at = list.count - 1 } } // the last one may run out while it is open
         .onChange(of: at) { speaker.stop(); look() }
         .onDisappear { speaker.stop(); chat.loadStatuses() }
         .onChange(of: lock.closed) { if lock.closed { dismiss() } }

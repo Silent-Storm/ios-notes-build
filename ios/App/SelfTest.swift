@@ -167,7 +167,11 @@ enum Demo {
         _ = say(true, "بكرا عندي امتحان ثاني الساعة 10", 3100); _ = try? mind.call("heard", ["text": "بكرا عندي امتحان ثاني الساعة 10"]); _ = say(false, "عشرة؟ ماشي. لا تسهر الليلة", 3990)
         if let name = try? Media.save(picture: picture) { for i in 0..<4 { _ = try? mind.call("album_add", ["file": name, "about": "قهوة", "tag": i == 0 ? "night" : "cafe"]) } }
         _ = try? mind.call("status_tick")
-        for text in ["الشمس اليوم إلها رأي ثاني", "لقيت المفتاح. بالثلاجة", "شاي ونعنع وسكوت"] { if let t = try? mind.call("own"), t["table"] as? String == "status", let id = t["id"] { _ = try? mind.call("own_done", ["table": "status", "id": id, "texts": [text]]) } }
+        var words = ["الشمس اليوم إلها رأي ثاني", "لقيت المفتاح. بالثلاجة", "شاي ونعنع وسكوت"]
+        for n in 0..<12 where !words.isEmpty { // a status may stand behind a few messages of hers
+            guard let t = try? mind.call("own"), t["none"] as? Bool == false, let id = t["id"], let table = t["table"] as? String else { break }
+            _ = try? mind.call("own_done", ["table": table, "id": id, "texts": [table == "status" ? words.removeFirst() : "تجربة رقم \(n) من الشاشة"]])
+        }
         _ = try? mind.call("status_add", ["text": "يوم طويل"])
         ChatModel.shared.loadStatuses()
         if page == "hint" { ChatModel.shared.hint = Hint(text: "عشان تتصور بدها ملفات الصور، مرة وحدة.", fix: .part("photos")) }
