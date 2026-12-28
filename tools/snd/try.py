@@ -28,7 +28,7 @@ elif which == "vox":
 else:
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from ncodec.codec import TTSCodec
-    k = AutoTokenizer.from_pretrained("hamdallah/Sofelia-TTS"); m = AutoModelForCausalLM.from_pretrained("hamdallah/Sofelia-TTS", dtype=torch.float32).eval(); c = TTSCodec(); ctx = c.encode(REF)
+    k = AutoTokenizer.from_pretrained("hamdallah/Sofelia-TTS"); m = AutoModelForCausalLM.from_pretrained("hamdallah/Sofelia-TTS", dtype=torch.float32).eval(); c = TTSCodec(); z = c.audio_decoder.audio_detokenizer; was = z.decode; z.decode = lambda x: was(x.float()); ctx = c.encode(REF)
     for i, t in enumerate(L):
         for s in range(3):
             torch.manual_seed(s); q = k(c.format_prompt(bare(t), ctx, None), return_tensors="pt", add_special_tokens=False)
