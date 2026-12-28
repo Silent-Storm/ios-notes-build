@@ -1,0 +1,37 @@
+name: sound
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix: { which: [omni, vox, sofi] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get install -qq ffmpeg >/dev/null
+          pip install -q torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          case ${{ matrix.which }} in
+            omni) pip install -q git+https://github.com/Oddadmix/Lahgtna-OmniVoice.git 2>&1 | tail -3 ;;
+            vox) pip install -q voxcpm 2>&1 | tail -3 ;;
+            sofi) pip install -q "transformers<5" librosa einops onnxruntime soundfile accelerate git+https://github.com/ysharma3501/FlashSR.git 2>&1 | tail -3
+                  git clone -q --depth 1 https://github.com/ysharma3501/FastBiCodec codec
+                  sed -i 's/cuda:0/cpu/g; s/\.half()//g; s/float16/float32/g; s/CUDAExecutionProvider/CPUExecutionProvider/g' $(find codec/ncodec -name '*.py')
+                  pip install -q ./codec 2>&1 | tail -2 ;;
+          esac
+          pip install -q soundfile
+          ffmpeg -v error -y -i tools/snd/ref.flac tools/snd/ref.wav
+          python tools/snd/try.py ${{ matrix.which }} 2>&1 | grep -v "it/s\|%|"
+          python tools/snd/hear.py 2>&1 | grep -v "%|" | tail -20 || true
+          tar czf ${{ matrix.which }}.tgz out; ls -la *.tgz
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create sound-${{ github.run_number }} -t "sounds ${{ github.run_number }}" -n "test sounds" 2>/dev/null || true
+          gh release upload sound-${{ github.run_number }} ${{ matrix.which }}.tgz --clobber

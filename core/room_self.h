@@ -39,16 +39,18 @@ static string world_question(const string & t) { // the words worth looking up, 
     static const std::set<string> mine = {"انا", "اني", "معي", "عندي", "عني", "في", "شغلي", "امي", "ابوي", "اهلي", "بيتي", "صاحبي", "اعمل", "اروح", "احكي", "البس", "اوكل", "اكل", "اجي", "بقدر", "بدي", "لازم", "احنا", "بيننا", "حكيت", "حكيتلك", "قلتلك", "اليوم", "هسا", "مبارح", "بكرا", "رحت", "كنت", "عملت", "اطبخ", "انام", "نروح", "نعمل", "نطلع", "ناكل"};
     static const std::set<string> ask = {"ليش", "كيف", "مين", "شو", "وين", "كم", "قديش", "ايمتي", "امتي", "هل", "اي", "يعني", "معني", "الفرق", "بين", "هو", "هي", "هم", "سبب", "اكبر", "اصغر", "اول", "اطول", "اسرع", "بتعرفي", "تعرفي", "قوليلي", "احكيلي", "عن", "بالزبط", "بالضبط", "عاصمه", "اخترع", "اكتشف", "طيب", "من", "على", "علي", "الي", "ايش", "صار", "كان", "كانت", "بيصير", "بتصير", "بيكون", "بتكون", "يا", "ولا", "و", "انه", "انو", "كل", "بسنه", "سنه", "شي", "اشي", "في", "ما", "لما"};
     static const std::set<string> ours = {"مالك", "يومك", "نهارك", "شغلك", "مزاجك", "صحتك", "بتعملي", "وينك", "كيفك", "رايك", "صوتك", "الساعه", "الوقت", "حبيبتي", "اخبارك", "الاخبار", "عامله", "القصه", "الموضوع", "السبب", "قصدك", "هاد", "هاي", "هداك", "هديك"};
-    const auto w = words(t); if (w.size() < 3 || w.size() > 16) return "";
+    const auto w = words(t); if (w.size() < 2 || w.size() > 16) return "";
+    static const std::set<string> do_ = {"اطبخ", "اشتري", "احضر", "اقرا", "اهدي", "اتعلم", "اتفرج"}, or_ = {"اغير", "اشتري", "اترك", "اسافر", "اتعلم", "ادرس", "ابيع", "احكي", "اعتذر", "اسامح"};
+    const bool with_her = says(t, {"معك", "الك", "عندك", "نفسك", "احكيلك"});
+    const bool to_you = to_her(t);
+    if (!with_her && !to_you && ((w[0] == "شو" && do_.count(w[1])) || (or_.count(w[0]) && std::count(w.begin(), w.end(), "ولا")))) { string all; for (size_t i = 0; i < w.size() && i < 6; ++i) all += (i ? " " : "") + w[i]; return all; }
+    const auto we = decode(w.size() > 1 ? w[1] : ""); static const std::set<string> two = {"بنحكي", "بنتخانق", "بنلتقي", "بنطلع", "بنزعل", "بنضل", "بنكون", "بنشوف"}; // "ليش بنتثاوب": we, all of us
+    if (!with_her && !to_you && ((w[0] == "ليش" && we.size() > 3 && we[0] == 0x628 && we[1] == 0x646 && !two.count(w[1])) || ((w[0] == "اذا" || w[0] == "لو") && says(t, {"شو بصير", "شو بيصير"}) && !says(t, {"بيناتنا", "انا وانتي"})))) { string all; for (size_t i = 0; i < w.size() && i < 7; ++i) all += (i ? " " : "") + w[i]; return all; }
+    if (w.size() < 3) return "";
     static const std::set<string> starts = {"ليش", "كيف", "مين", "شو", "وين", "كم", "قديش", "ايمتي", "امتي", "هل", "بتعرفي", "ايش", "طيب", "مين", "اي"};
     if (!starts.count(w[0]) && !(w.size() > 1 && starts.count(w[1]))) return "";
     if (w[0] == "كيف" && w.size() > 1 && her_verb(w[1])) return "";
     { string rest; for (auto & x : w) if (x != "بتعرفي" && x != "تعرفي" && x != "احكيلي" && x != "قوليلي") rest += x + " "; if (to_her(rest)) return ""; }
-    static const std::set<string> do_ = {"اطبخ", "اشتري", "احضر", "اقرا", "اهدي", "اتعلم", "اتفرج"}, or_ = {"اغير", "اشتري", "اترك", "اسافر", "اتعلم", "ادرس", "ابيع", "احكي", "اعتذر", "اسامح"};
-    const bool with_her = says(t, {"معك", "الك", "عندك", "نفسك", "احكيلك"});
-    if (!with_her && w.size() > 1 && ((w[0] == "شو" && do_.count(w[1])) || (or_.count(w[0]) && std::count(w.begin(), w.end(), "ولا")))) { string all; for (size_t i = 0; i < w.size() && i < 6; ++i) all += (i ? " " : "") + w[i]; return all; }
-    const auto we = decode(w.size() > 1 ? w[1] : ""); static const std::set<string> two = {"بنحكي", "بنتخانق", "بنلتقي", "بنطلع", "بنزعل", "بنضل", "بنكون", "بنشوف"}; // "ليش بنتثاوب": we, all of us
-    if (!with_her && ((w[0] == "ليش" && we.size() > 3 && we[0] == 0x628 && we[1] == 0x646 && !two.count(w[1])) || ((w[0] == "اذا" || w[0] == "لو") && says(t, {"شو بصير", "شو بيصير"}) && !says(t, {"بيناتنا", "انا وانتي"})))) { string all; for (size_t i = 0; i < w.size() && i < 7; ++i) all += (i ? " " : "") + w[i]; return all; }
     string o; int n = 0; static const std::set<string> fine = {"بتعرفي", "تعرفي", "احكيلي", "قوليلي"};
     for (auto & x : w) { if ((mine.count(x) && x != "في" && !(x == "لازم" && (w[0] == "ليش" || w[0] == "كم" || w[0] == "كيف"))) || ours.count(x)) return ""; if (her_verb(x) && !fine.count(x)) return ""; if (!ask.count(x) && n < 5) { o += (o.empty() ? "" : " ") + x; ++n; } }
     return n ? o : "";

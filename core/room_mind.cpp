@@ -798,7 +798,7 @@ struct room_mind {
     // What is true about her for this question. Two things at most, the ones he names most exactly.
     vector<string> about_her(const string & text) {
         const json & t = tune(); vector<std::pair<double, string>> hit; if (!t.contains("facts")) return {};
-        const bool asks = to_her(text) || words(text).size() <= 3 || asking(text); const auto n = words(text).size();
+        const bool asks = to_her(text) || (asking(text) && world_question(text).empty()); const auto n = words(text).size();
         for (auto & f : t["facts"]) { double best = 0; for (auto & on : f["on"]) { const string k = on; const auto w = words(k); bool hers = w.size() > 1; for (auto & x : w) hers |= her_verb(x) || (x.size() > 4 && decode(x).back() == 0x643 && x != "هداك"); if ((hers || (asks && n <= 9)) && says(text, {k.c_str()})) best = std::max(best, (double) w.size() + (hers ? 0.5 : 0) + 0.01 * (double) decode(k).size()); }
             if (best > 0) hit.push_back({best, replaced(replaced(f["text"], "{ate}", ate()), "{wear}", wears())}); }
         std::stable_sort(hit.begin(), hit.end(), [](auto & a, auto & b) { return a.first > b.first; });
@@ -1166,7 +1166,7 @@ struct room_mind {
     string mode_of(const string & t) {
         if (!sure_of(t).empty()) return "world"; if (asks_her_day(t) && !news().empty()) return "day"; if (!world_question(t).empty()) return "world"; if (asks_about_her(t) && about_her(t).empty()) return "self";
         if (danger(t) || !wish(t).empty() || rude(t) || cross(t) || about_memory(t) || out_of_role(t) || right_now(t) || sent_photo() || asks_about_her(t) || calling(t, her_name) || (laughing(t) && words(t).size() <= 2)) return "";
-        for (auto & x : words(t)) if (x.find("وجع") != string::npos || x == "مريض" || x == "دايخ" || x == "مسخن" || x == "بردان") return ""; // that wants thinking about, not a quick word
+        for (auto & x : words(t)) if (x.find("وجع") != string::npos || x == "مريض" || x == "مريضه" || x == "زعلني" || x == "تخانقت" || x == "قادر" || x == "لحالي" || x == "دايخ" || x == "مسخن" || x == "بردان") return ""; // that wants thinking about, not a quick word
         return everyday(t) || leaving_now(t) || (words(t).size() <= 2 && !asking(t)) ? "word" : "";
     }
     json mode_task(const string & text, bool again, bool on_phone) {
