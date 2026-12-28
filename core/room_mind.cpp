@@ -2752,7 +2752,7 @@ struct room_mind {
             return json::object();
         }
         if (cmd == "gallery") return {{"messages", run("SELECT * FROM message WHERE at<=? AND media IN('voice','photo') AND file IS NOT NULL ORDER BY at DESC, id DESC", {now})}};
-        if (cmd == "files") return {{"files", run("SELECT file FROM message WHERE file IS NOT NULL UNION SELECT file FROM status WHERE file IS NOT NULL UNION SELECT json_extract(extra,'$.preview') FROM status WHERE json_extract(extra,'$.preview') IS NOT NULL UNION SELECT file FROM album UNION SELECT json_extract(extra,'$.preview') FROM message WHERE media='link' AND json_extract(extra,'$.preview') IS NOT NULL")}};
+        if (cmd == "files") return {{"files", run("SELECT file FROM message WHERE file IS NOT NULL UNION SELECT file FROM status WHERE file IS NOT NULL UNION SELECT json_extract(extra,'$.preview') FROM status WHERE json_extract(extra,'$.preview') IS NOT NULL UNION SELECT file FROM album UNION SELECT json_extract(extra,'$.preview') FROM message WHERE media='link' AND json_extract(extra,'$.preview') IS NOT NULL UNION SELECT j.value FROM message m, json_each(m.extra, '$.more') j WHERE m.media='link' AND m.extra LIKE '%\"more\"%'")}};
         if (cmd == "base") { set_base(q); return json::object(); }
         if (cmd == "tune") return set_tune(q.at("update"));
         if (cmd == "tune_info") return tune_info();

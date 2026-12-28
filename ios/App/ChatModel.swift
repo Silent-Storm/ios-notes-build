@@ -12,6 +12,7 @@ struct Message: Identifiable, Equatable {
     let edited, seen: Bool
     let reaction: String?
     let title, link, extraLink, source, before, about, preview: String?
+    let more: [String]    // other pictures of the same find
     let seconds: Double?
     let status: String?   // the status this message answers
     var time: Date { Date(timeIntervalSince1970: Double(at)) }
@@ -36,6 +37,7 @@ struct Message: Identifiable, Equatable {
         before = x["before"] as? String
         about = x["about"] as? String
         preview = x["preview"] as? String
+        more = x["more"] as? [String] ?? []
         seconds = (x["seconds"] as? NSNumber)?.doubleValue
         status = (x["status"] as? JSON).map { st in
             let words = st["text"] as? String ?? "", hers = st["mine"] as? Bool != true
@@ -1465,7 +1467,7 @@ final class ChatModel: ObservableObject {
 }
 
 /// False when the task was cancelled meanwhile.
-private func pause(_ seconds: Double) async -> Bool {
+func pause(_ seconds: Double) async -> Bool {
     if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
     return !Task.isCancelled
 }

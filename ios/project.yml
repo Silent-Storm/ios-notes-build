@@ -54,14 +54,4 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        CFBundleDocumentTypes:
-          - CFBundleTypeName: ملف تحديث
-            CFBundleTypeRole: Viewer
-            LSHandlerRank: Owner
-            LSItemContentTypes: [com.silentstorm.chat.update]
-        UTExportedTypeDeclarations:
-          - UTTypeIdentifier: com.silentstorm.chat.update
-            UTTypeDescription: ملف تحديث
-            UTTypeConformsTo: [public.json]
-            UTTypeTagSpecification: { public.filename-extension: [chatup] }
         UIRequiredDeviceCapabilities: [arm64, metal]

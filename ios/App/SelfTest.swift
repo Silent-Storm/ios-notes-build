@@ -81,12 +81,37 @@ enum SelfTest {
             for _ in 0..<4 { _ = cutter.add(voice(480)); if cutter.goesOn { back = true } }
             check("early listen", early && back)
         }
-        if let made = try? ChatModel.shared.exportBackup(password: "123456") { check("backup", (try? Backup.open(made, password: "123456")) != nil && (try? Backup.open(made, password: "654321")) == nil) } else { check("backup", false) }
+        // The backup: pictures of any size come back as they were, a wrong password or a changed file opens nothing, and the old kind is refused politely.
+        do {
+            let big = URL.temporaryDirectory.appending(path: "big-\(UUID().uuidString).jpg"), bytes = Data((0..<9_300_000).map { UInt8(truncatingIfNeeded: $0 &* 31) }); try bytes.write(to: big)
+            let box = URL.temporaryDirectory.appending(path: "box-\(UUID().uuidString)"), back = URL.temporaryDirectory.appending(path: "out-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: back, withIntermediateDirectories: true)
+            try Backup.write(Data("hello".utf8), files: [("big.jpg", big), ("small.m4a", big)], to: box, password: "123456")
+            let content = try Backup.read(box, password: "123456", into: back)
+            var same = content == Data("hello".utf8); for n in ["big.jpg", "small.m4a"] { let one = try Data(contentsOf: back.appending(path: n)); if one != bytes { same = false } }
+            let wrong = (try? Backup.read(box, password: "654321", into: back)) == nil
+            var hurt = try Data(contentsOf: box); hurt[hurt.count - 900] ^= 1; try hurt.write(to: box); let broken = (try? Backup.read(box, password: "123456", into: back)) == nil
+            let made = try ChatModel.shared.exportBackup(password: "123456"); try? FileManager.default.removeItem(at: big)
+            let whole = try Backup.read(made.url, password: "123456", into: back)
+            check("backup", same && wrong && broken && made.missing == 0 && whole.count > 100, "\(made.pictures) files")
+        } catch { check("backup", false, error.localizedDescription) }
+        // Talking over her: her own echo is not him, his voice over it is, a knock is not.
+        do {
+            func noise(_ n: Int, _ a: Float) -> [Float] { (0..<n).map { _ in Float.random(in: -a...a) } }
+            var alone = CallModel.CutIn(), echo = false; for i in 0..<120 { if alone.add(noise(1600, i % 3 == 0 ? 0.02 : 0.05)) != nil { echo = true } }
+            var knock = CallModel.CutIn(); _ = knock.add(noise(16_000, 0.03)); let tap = knock.add(noise(2_400, 0.5)) != nil
+            var both = CallModel.CutIn(); _ = both.add(noise(16_000, 0.03)); let kept = both.add(noise(8_000, 0.35))
+            check("cutting in", !echo && !tap && (kept?.count ?? 0) > 6_000, "\(kept?.count ?? 0)")
+        }
+        check("look", ["day", "night", "call", "lock"].allSatisfy { Look.picture($0) != nil } && UIColor(named: "Mine") != nil)
+        Cool.forced = 2; check("hot phone", Cool.drafts(3) == 1 && !Cool.side && !Cool.draws); Cool.forced = 0; check("cool phone", Cool.drafts(3) == 3 && Cool.side); Cool.forced = nil
+        let wide = (try? await Finder.pictures("cute kitten", from: 0)) ?? []; check("several pictures", wide.count == 4 && Set(wide.compactMap(\.image)).count == 4, "\(wide.count)")
+        let none = (try? await Finder.pictures("qzxvkw plomdrit", from: 0)) ?? []; check("nothing is nothing", none.isEmpty)
         check("ears words", Ears.real("ترجمة نانسي قنقر").isEmpty && Ears.real(" كيفك اليوم؟") == "كيفك اليوم؟")
         check("mind", (try? Mind.shared.call("settings")) != nil)
         // An appointment caught from the talk, and gone again with its message. An update file tried and taken back.
         if let h = try? Mind.shared.call("heard", ["text": "بكرا عندي اجتماع الساعة 10"]), let id = h["id"] as? Int {
-            let caught = (h["planned"] as? [JSON])?.count == 2
+            let caught = (h["planned"] as? [JSON])?.count == 1 && (try? Mind.shared.call("own"))?["none"] as? Bool == false
             let dropped = ((try? Mind.shared.call("delete_message", ["id": id]))?["dropped"] as? [Any])?.count == 2
             check("appointment", caught && dropped)
         } else { check("appointment", false) }
@@ -97,6 +122,7 @@ enum SelfTest {
         } catch { check("two days' trial", false, error.localizedDescription) }
         ChatModel.shared.draft = "لسا ما خلصت"; check("unsent words", ChatModel.shared.draft == "لسا ما خلصت"); ChatModel.shared.draft = ""
         print("SELFTEST DONE \(bad) failed")
+        ChatModel.shared.lighten(); print("SELFTEST lightened \(ChatModel.shared.lightened)")
         exit(bad == 0 ? 0 : 1)
     }
 }
@@ -106,10 +132,8 @@ enum SelfTest {
 enum Stand {
     static func ready() {
         guard Persona.character == nil else { return }
-        let lines: JSON = ["before": ["{w} الساعة {t}، لا تتأخر"], "after": ["كيف مشي الحال؟"], "before_day": ["اليوم {w}"], "before_do": ["لا تنسى {w}"], "after_do": ["عملتها؟"], "noted": ["{t}؟ ماشي"],
-                           "status_morning": ["مين صاحي؟", "قهوة أول"], "status_noon": ["يوم طويل بلا سبب", "وين الشمس"], "status_evening": ["حلقة وحدة وبنام", "شاي ونعنع"], "status_night": ["نعسانة وعنيدة", "الليل طويل"], "status_photo": ["هيك اليوم"],
-                           "presence_night": ["بالتخت"], "presence_morning": ["بتشرب قهوة"], "presence_noon": ["بتوكل إشي"], "presence_evening": ["عالبلكونة"]]
-        _ = try? Mind.shared.call("base", ["id": Persona.id, "name": Persona.name, "character": ["format": "character-update", "version": 1, "needs": 6, "lines": lines] as JSON])
+        let days: [JSON] = [["a": "المحل", "t": "زبون رجّع كتاب استعاره من سنين"], ["a": "البيت", "t": "ضاع المفتاح ولقيتوه بالثلاجة"]]
+        _ = try? Mind.shared.call("base", ["id": Persona.id, "name": Persona.name, "character": ["format": "character-update", "version": 1, "needs": 7, "days": days, "ate": ["أكلتِ سندويشة"], "wear": ["لابسة كنزة"]] as JSON])
     }
 }
 
@@ -126,7 +150,7 @@ enum Demo {
         guard page != nil else { return }
         Stand.ready()
         UserDefaults.standard.set(false, forKey: "lock")
-        UserDefaults.standard.set(page == "wall" ? 3 : 0, forKey: "wall")
+        UserDefaults.standard.set(page == "wall" ? 3 : 5, forKey: "wall")
         let mind = Mind.shared, t = Int(Date().timeIntervalSince1970) - 4000
         _ = try? mind.call("clear_chat")
         func say(_ mine: Bool, _ text: String, _ at: Int, _ more: JSON = [:]) -> Int? { var p: JSON = ["mine": mine, "text": text, "at": t + at]; p.merge(more) { $1 }; return ((try? mind.call("said", ["parts": [p]]))?["ids"] as? [Int])?.first }
@@ -142,7 +166,9 @@ enum Demo {
         _ = try? mind.call("seen")
         _ = say(true, "بكرا عندي امتحان ثاني الساعة 10", 3100); _ = try? mind.call("heard", ["text": "بكرا عندي امتحان ثاني الساعة 10"]); _ = say(false, "عشرة؟ ماشي. لا تسهر الليلة", 3990)
         if let name = try? Media.save(picture: picture) { for i in 0..<4 { _ = try? mind.call("album_add", ["file": name, "about": "قهوة", "tag": i == 0 ? "night" : "cafe"]) } }
-        _ = try? mind.call("status_tick"); _ = try? mind.call("status_add", ["text": "يوم طويل"])
+        _ = try? mind.call("status_tick")
+        for text in ["الشمس اليوم إلها رأي ثاني", "لقيت المفتاح. بالثلاجة", "شاي ونعنع وسكوت"] { if let t = try? mind.call("own"), t["table"] as? String == "status", let id = t["id"] { _ = try? mind.call("own_done", ["table": "status", "id": id, "texts": [text]]) } }
+        _ = try? mind.call("status_add", ["text": "يوم طويل"])
         ChatModel.shared.loadStatuses()
         if page == "hint" { ChatModel.shared.hint = Hint(text: "عشان تتصور بدها ملفات الصور، مرة وحدة.", fix: .part("photos")) }
         ChatModel.shared.refresh()

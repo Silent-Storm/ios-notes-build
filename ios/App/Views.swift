@@ -10,16 +10,6 @@ struct RootView: View {
     @EnvironmentObject private var call: CallModel
     @EnvironmentObject private var lock: Lock
     @Environment(\.scenePhase) private var scene
-    @State private var update: Data?
-    @State private var done: String?
-    @State private var counted = ""
-
-    private func open(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        update = try? Data(contentsOf: url)
-        if update == nil { done = "ما قدرت أفتح الملف." }
-    }
 
     var body: some View {
         NavigationStack {
@@ -33,18 +23,13 @@ struct RootView: View {
         .task(id: store.isReady) {
             if store.isReady { await chat.open(store.file) }
         }
-        .onOpenURL { open($0) }
-        .alert("تحديث \(Persona.name)", isPresented: Binding(get: { update != nil }, set: { if !$0 { update = nil } }), presenting: update) { data in
-            Button("حدّث") { do { done = "تحدّثت: " + (try chat.update(from: data)) } catch { done = error.localizedDescription } }
-            Button("إلغاء", role: .cancel) {}
-        } message: { _ in Text("تجربة يومين: بتتغيّر شخصيتها وأسلوبها حسب الملف، وبأي وقت بترجّعها من الإعدادات زي ما كانت. إذا ما رجعت بيتثبّت لحاله. رسائلكم وذكرياتها ما بتتغيّر. افتح بس ملفات إنت بتعرف مصدرها.") }
-        .alert("تحديث \(Persona.name)", isPresented: Binding(get: { done != nil }, set: { if !$0 { done = nil } })) { Button("تمام") {} } message: { Text(done ?? "") }
         .onChange(of: scene) { _, now in
             if now != .active { NotificationCenter.default.post(name: .keepDraft, object: nil) }
             if now == .background { call.hold(); Speaker.shared.stop(); chat.wentAway(); lock.close() }
             if now == .active { lock.back(); chat.becameActive(); call.resume(); Task { await lock.open() } }
         }
         .overlay { if lock.closed || (scene != .active && Lock.wanted && call.state == .none) { LockView() } }
+        .overlay { if Demo.page == "lock" { LockView() } else if Demo.page == "call" { CallView() } }
         .task { await lock.open() }
     }
 }
@@ -972,6 +957,7 @@ struct SettingsView: View {
     @State private var picking = false
     @State private var picked: URL?
     @State private var done: String?
+    @State private var counted = ""
     @AppStorage("awake") private var awake = false
     @AppStorage("album.ahead") private var ahead = true
     @AppStorage("cutin") private var cutin = true

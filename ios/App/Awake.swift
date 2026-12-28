@@ -107,7 +107,7 @@ struct LockView: View {
         VStack(spacing: 16) {
             Spacer()
             Text(Persona.name).font(.system(.largeTitle, design: .rounded).bold()).foregroundStyle(.white)
-            if lock.closed { Button("افتح") { Task { await lock.open() } }.buttonStyle(.borderedProminent).controlSize(.large).tint(Look.mine) }
+            if lock.closed || Demo.page == "lock" { Button("افتح") { Task { await lock.open() } }.buttonStyle(.borderedProminent).controlSize(.large).tint(Look.mine) }
             if let problem = lock.problem { Text(problem).font(.footnote).foregroundStyle(.white.opacity(0.8)) }
             Spacer(); Spacer()
         }

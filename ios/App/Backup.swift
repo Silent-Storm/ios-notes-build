@@ -16,7 +16,7 @@ enum Backup {
         var salt = Data(count: 16)
         guard salt.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }) == errSecSuccess else { throw MindError(errorDescription: "ما قدرت أعمل النسخة") }
         let key = try key(password, salt)
-        let sizes = files.map { f in ((try? FileManager.default.attributesOfItem(atPath: f.url.path)[.size] as? Int) ?? 0) ?? 0 }
+        let sizes = files.map { f in (try? FileManager.default.attributesOfItem(atPath: f.url.path)[.size] as? Int) ?? 0 }
         let need = sizes.reduce(content.count, +) + 20_000_000
         if let room = try? target.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, room < Int64(need) {
             throw MindError(errorDescription: "ما في مساحة كافية للنسخة. بدها تقريبًا \(need / 1_000_000) ميجا.")
