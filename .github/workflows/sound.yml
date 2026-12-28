@@ -25,6 +25,7 @@ jobs:
                   git clone -q --depth 1 https://github.com/ysharma3501/FastBiCodec codec
                   sed -i 's/cuda:0/cpu/g; s/\.half()//g; s/bfloat16/float32/g; s/float16/float32/g; s/("CUDAExecutionProvider", {"device_id": 0})/"CPUExecutionProvider"/g' $(find codec/ncodec -name '*.py')
                   pip install -q ./codec 2>&1 | tail -2
+                  D=$(python -c "import importlib.util as u; print(u.find_spec('FastAudioSR').submodule_search_locations[0])"); sed -i 's/\.half()//g; s/torch\.float16/torch.float32/g; s/torch\.half/torch.float32/g' $(find $D -name '*.py')
                   pip install -q --force-reinstall --no-deps torch==2.8.0 torchaudio==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cpu ;;
           esac
           pip install -q soundfile
