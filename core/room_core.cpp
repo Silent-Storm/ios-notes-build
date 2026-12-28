@@ -51,6 +51,7 @@ struct room_engine {
     room_options       opts{};
     std::string         system;
     std::deque<turn>    history;
+    std::vector<turn>   behind;             // the last turns of `history` that were not read yet
     std::vector<turn>   given;              // sample exchanges from an update file
     int32_t             pos = 0, side_pos = 0;
     int32_t             mark = -1;          // where the last exchange begins, so it can be taken back
@@ -100,7 +101,7 @@ struct room_engine {
     void wipe() {
         llama_memory_clear(llama_get_memory(ctx), true);
         pos = side_pos = 0; mark = -1;
-        primed = false;
+        primed = false; behind.clear();
     }
     room_status tell(int fed, const char * grammar, float temperature, int32_t max_tokens, room_piece_cb cb, void * user);
     // 0 ok, 1 cancelled, 2 failed
@@ -134,16 +135,21 @@ room_options room_default_options(void) {
     return o;
 }
 
+static llama_sampler * make_chain(room_engine * e, float temperature) {
+    llama_sampler * c = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(c, llama_sampler_init_penalties(llama_vocab_n_tokens(e->vocab), 128, 1.0f, 0.0f, 0.5f));
+    llama_sampler_chain_add(c, llama_sampler_init_top_k(40));
+    llama_sampler_chain_add(c, llama_sampler_init_top_p(0.9f, 1));
+    llama_sampler_chain_add(c, llama_sampler_init_temp(temperature));
+    llama_sampler_chain_add(c, llama_sampler_init_dist(e->seed++));
+    return c;
+}
+
 void room_set_heat(room_engine * e, float temperature) {
     if (!e) return;
     std::lock_guard<std::mutex> l(e->mu);
     if (e->smpl) llama_sampler_free(e->smpl);
-    e->smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(e->smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(e->vocab), 128, 1.0f, 0.0f, 0.5f));
-    llama_sampler_chain_add(e->smpl, llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(e->smpl, llama_sampler_init_top_p(0.9f, 1));
-    llama_sampler_chain_add(e->smpl, llama_sampler_init_temp(temperature));
-    llama_sampler_chain_add(e->smpl, llama_sampler_init_dist(e->seed++));
+    e->smpl = make_chain(e, temperature);
 }
 
 room_engine * room_open(const char * path, const char * system, room_options o, char * err, int32_t err_len) {
@@ -169,7 +175,7 @@ room_engine * room_open(const char * path, const char * system, room_options o, 
 
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = o.n_ctx; cp.n_batch = 512; cp.n_ubatch = 512;
-    cp.n_seq_max = 2; cp.kv_unified = true;
+    cp.n_seq_max = 2 + ROOM_MOST_DRAFTS; cp.kv_unified = true;
     if (o.n_gpu_layers == 0) { cp.offload_kqv = false; cp.op_offload = false; }
     cp.n_threads = o.n_threads; cp.n_threads_batch = o.n_threads;
     cp.abort_callback = [](void * u) { return ((room_engine *) u)->cancel.load(); };
@@ -258,12 +264,21 @@ void room_set_history(room_engine * e, const char * const * users, const char * 
     bool ok = have <= want.size() && (have > 0 || want.empty());
     for (size_t i = 0; ok && i < have; ++i) ok = same(e->history[i], want[want.size() - have + i]);
     if (ok) return;
-    // The last answer is tried again: only that exchange is taken back, the rest was read already.
-    if (have == want.size() + 1 && e->primed && e->mark >= 0) {
-        bool all = true;
-        for (size_t i = 0; all && i < want.size(); ++i) all = same(e->history[i], want[i]);
-        if (all && llama_memory_seq_rm(llama_get_memory(e->ctx), 0, e->mark, -1)) { e->pos = e->mark; e->mark = -1; e->history.pop_back(); return; }
+    // Only the end differs: the last answer is tried again, another draft was sent, or something was added.
+    // What stands before it was read already and stays; the new end is read together with the next message.
+    if (e->primed && e->behind.empty() && !want.empty()) {
+        size_t like = 0; // the oldest turns may have been dropped here, so the wanted ones are lined up with the first turn still known
+        size_t skip = 0; if (have) { while (skip < want.size() && !same(e->history[0], want[skip])) ++skip; } else skip = want.size();
+        if (skip < want.size()) while (like < have && skip + like < want.size() && same(e->history[like], want[skip + like])) ++like;
+        const bool whole = like == have, but_last = like + 1 == have && e->mark >= 0;
+        const size_t rest = want.size() - skip - like;
+        if (like && (whole || but_last) && (skip == 0 || want.size() > have) && rest <= 6) {
+            if (but_last) { if (!llama_memory_seq_rm(llama_get_memory(e->ctx), 0, e->mark, -1)) { e->history = std::move(want); e->wipe(); return; } e->pos = e->mark; e->mark = -1; e->history.pop_back(); }
+            for (size_t i = skip + like; i < want.size(); ++i) { e->history.push_back(want[i]); e->behind.push_back(want[i]); }
+            return;
+        }
     }
+    if (e->primed && e->mark >= 0 && have == 1 && want.empty() && llama_memory_seq_rm(llama_get_memory(e->ctx), 0, e->mark, -1)) { e->pos = e->mark; e->mark = -1; e->history.clear(); return; }
     e->history = std::move(want);
     e->wipe();
 }
@@ -401,14 +416,14 @@ room_status room_warm(room_engine * e) {
     if (!e) return ROOM_ERROR;
     std::lock_guard<std::mutex> l(e->mu);
     e->cancel = false;
-    if (e->primed) return ROOM_OK;
+    if (e->primed && e->behind.empty()) return ROOM_OK;
     std::vector<llama_token> all;
-    e->put_system(all);
-    for (auto & h : e->history) e->put_exchange(all, h);
-    if ((int) all.size() > (int) llama_n_ctx(e->ctx) * 3 / 4) return ROOM_TOO_LONG; // the reply trims it
+    if (e->primed) { for (auto & h : e->behind) e->put_exchange(all, h); }
+    else { e->put_system(all); for (auto & h : e->history) e->put_exchange(all, h); }
+    if (e->pos + (int) all.size() > (int) llama_n_ctx(e->ctx) * 3 / 4) return ROOM_TOO_LONG; // the reply trims it
     const int r = e->feed(all);
     if (r != 0) { e->wipe(); return r == 1 ? ROOM_CANCELLED : ROOM_ERROR; }
-    e->primed = true;
+    e->primed = true; e->behind.clear();
     return ROOM_OK;
 }
 
@@ -416,32 +431,25 @@ room_status room_reply(room_engine * e, const char * text, room_piece_cb cb, voi
     return room_reply_as(e, text, text, cb, user, out);
 }
 
-room_status room_reply_as(room_engine * e, const char * text, const char * plain, room_piece_cb cb, void * user, room_stats * out) {
-    room_stats st{};
-    if (!e || !text) return ROOM_ERROR;
-    std::lock_guard<std::mutex> l(e->mu);
-    e->cancel = false; e->enough = false;
-    const auto t0 = clk::now();
-    const int n_ctx = (int) llama_n_ctx(e->ctx);
-    st.context_size = n_ctx;
-    auto done = [&](room_status s) { st.context_used = e->pos; if (out) *out = st; return s; };
-
+// Reads his message, and whatever before it was not read yet. `begins` is where this exchange starts.
+static room_status read_message(room_engine * e, const char * text, int room, room_stats & st, int32_t & begins) {
     std::vector<llama_token> prompt;
     if (!e->primed) {
         e->put_system(prompt);
         for (auto & h : e->history) e->put_exchange(prompt, h);
-    }
+    } else for (auto & h : e->behind) e->put_exchange(prompt, h);
     e->put_user(prompt, text);
     e->open_reply(prompt);
 
+    const int n_ctx = (int) llama_n_ctx(e->ctx);
     // Keep room for a reply. If there is none, start over with the most recent turns that fit.
-    const int room = std::min(e->opts.max_reply, n_ctx / 4);
+    
     if (e->pos + (int) prompt.size() + room > n_ctx) {
         std::vector<llama_token> head, tail;
         e->put_system(head);
         e->put_user(tail, text);
         e->open_reply(tail);
-        if ((int) (head.size() + tail.size()) + room > n_ctx) return done(ROOM_TOO_LONG);
+        if ((int) (head.size() + tail.size()) + room > n_ctx) return ROOM_TOO_LONG;
         int budget = n_ctx / 2 - (int) (head.size() + tail.size());
         std::vector<std::vector<llama_token>> kept;
         size_t keep = 0;
@@ -464,11 +472,27 @@ room_status room_reply_as(room_engine * e, const char * text, const char * plain
     std::vector<llama_token> last;
     e->put_user(last, text);
     e->open_reply(last);
-    const int32_t begins = e->pos + (int32_t) prompt.size() - (int32_t) last.size();
+    begins = e->pos + (int32_t) prompt.size() - (int32_t) last.size();
 
     int r = e->feed(prompt);
-    if (r != 0) { e->wipe(); return done(r == 1 ? ROOM_CANCELLED : ROOM_ERROR); } // rebuilt from history next time
-    e->primed = true;
+    if (r != 0) { e->wipe(); return r == 1 ? ROOM_CANCELLED : ROOM_ERROR; } // rebuilt from history next time
+    e->primed = true; e->behind.clear();
+    return ROOM_OK;
+}
+
+room_status room_reply_as(room_engine * e, const char * text, const char * plain, room_piece_cb cb, void * user, room_stats * out) {
+    room_stats st{};
+    if (!e || !text) return ROOM_ERROR;
+    std::lock_guard<std::mutex> l(e->mu);
+    e->cancel = false; e->enough = false;
+    const auto t0 = clk::now();
+    const int n_ctx = (int) llama_n_ctx(e->ctx);
+    st.context_size = n_ctx;
+    auto done = [&](room_status s) { st.context_used = e->pos; if (out) *out = st; return s; };
+
+    int32_t begins = 0;
+    if (const room_status s = read_message(e, text, std::min(e->opts.max_reply, n_ctx / 4), st, begins); s != ROOM_OK) return done(s);
+    int r = 0;
 
     std::string reply, pending;
     room_status status = ROOM_TRUNCATED;
@@ -506,5 +530,48 @@ room_status room_reply_as(room_engine * e, const char * text, const char * plain
     } else {
         e->wipe();
     }
+    return done(status);
+}
+
+// Several answers to the same message, written side by side: the conversation is read once and every step moves all of them on.
+// None of them becomes part of the conversation; the one she sends comes back with the next history.
+room_status room_drafts(room_engine * e, const char * text, const float * heats, int32_t n, room_draft_cb cb, void * user, room_stats * out) {
+    room_stats st{};
+    if (!e || !text || !heats || n < 1 || n > ROOM_MOST_DRAFTS) return ROOM_ERROR;
+    std::lock_guard<std::mutex> l(e->mu);
+    e->cancel = false; e->enough = false;
+    const auto t0 = clk::now(); const int n_ctx = (int) llama_n_ctx(e->ctx); st.context_size = n_ctx;
+    auto done = [&](room_status s) { st.context_used = e->pos; if (out) *out = st; return s; };
+    int32_t begins = 0; const int each = std::min(e->opts.max_reply, n_ctx / 4 / n);
+    if (const room_status s = read_message(e, text, each * n, st, begins); s != ROOM_OK) return done(s);
+    llama_memory_t mem = llama_get_memory(e->ctx);
+    struct one { llama_sampler * chain; std::string pending; llama_token next = -1; bool over = false; int at = -1; };
+    std::vector<one> d((size_t) n);
+    for (int i = 0; i < n; ++i) {
+        d[i].chain = make_chain(e, heats[i]);
+        llama_memory_seq_rm(mem, 2 + i, -1, -1); llama_memory_seq_cp(mem, 0, 2 + i, -1, -1);
+    }
+    room_status status = ROOM_OK; clk::time_point t1 = t0; int alive = n;
+    for (int step = 0; alive > 0; ++step) {
+        if (e->cancel.load()) { status = ROOM_CANCELLED; break; }
+        if (e->enough.load()) break;
+        for (int i = 0; i < n; ++i) if (!d[i].over) {
+            const llama_token t = llama_sampler_sample(d[i].chain, e->ctx, step == 0 ? -1 : d[i].at);
+            if (step == 0 && i == 0) { st.first_token_ms = ms_since(t0); t1 = clk::now(); }
+            if (llama_vocab_is_eog(e->vocab, t) || step >= each) { d[i].over = true; --alive; if (cb) cb(i, nullptr, user); continue; }
+            ++st.reply_tokens; d[i].next = t; char buf[256];
+            const int k = llama_token_to_piece(e->vocab, t, buf, sizeof buf, 0, false);
+            if (k > 0) { d[i].pending.append(buf, k); const std::string part = take_utf8(d[i].pending); if (!part.empty() && cb) cb(i, part.c_str(), user); }
+        }
+        if (!alive) break;
+        llama_batch_ext_clear(e->batch); int at = 0; bool bad = false; const llama_pos p = e->pos + step;
+        for (int i = 0; i < n; ++i) if (!d[i].over) { const int32_t idx = llama_batch_ext_add_token(e->batch, 2 + i, d[i].next); if (idx < 0) { bad = true; break; } llama_batch_ext_set_pos(e->batch, idx, &p); llama_batch_ext_set_output_logits(e->batch, idx, true); d[i].at = at++; }
+        const int r = bad ? -1 : llama_process(e->ctx, LLAMA_PROCESS_TYPE_DECODE, e->batch);
+        if (r != 0) { status = r == 2 ? ROOM_CANCELLED : ROOM_ERROR; break; }
+    }
+    if (st.reply_tokens > 1) st.tokens_per_second = st.reply_tokens * 1000.0 / std::max(1.0, ms_since(t1));
+    bool kept = true;
+    for (int i = 0; i < n; ++i) { llama_sampler_free(d[i].chain); kept &= llama_memory_seq_rm(mem, 2 + i, -1, -1); }
+    if (!kept || status == ROOM_ERROR || !llama_memory_seq_rm(mem, 0, begins, -1)) e->wipe(); else { e->pos = begins; e->mark = -1; }
     return done(status);
 }

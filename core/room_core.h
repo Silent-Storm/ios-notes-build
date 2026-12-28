@@ -47,6 +47,12 @@ room_status   room_reply(room_engine * e, const char * user_text,
 // text carries hidden notes for this one answer; plain is what the conversation will say he wrote.
 room_status   room_reply_as(room_engine * e, const char * text, const char * plain,
                               room_piece_cb cb, void * user, room_stats * stats);
+// Up to ROOM_MOST_DRAFTS answers to one message at once, one per heat. The conversation stays as it was before the message.
+// The callback names the draft; a NULL piece means that draft is finished.
+#define ROOM_MOST_DRAFTS 4
+typedef void (*room_draft_cb)(int32_t which, const char * utf8, void * user);
+room_status   room_drafts(room_engine * e, const char * text, const float * heats, int32_t n,
+                            room_draft_cb cb, void * user, room_stats * stats);
 room_status   room_warm(room_engine * e); // reads the conversation in advance, so the next answer starts at once
 void           room_cancel(room_engine * e); // safe from any thread
 void           room_enough(room_engine * e); // ends the current answer here and keeps the conversation; safe from any thread

@@ -24,7 +24,8 @@ int main(int argc, char ** argv) {
         {"وقعت وأنا بلعب طابة", "ركبتي", "لا ما رحت عالدكتور", "طيب طيب بروح"},
         {"احزري شو أكلت", "لا غلط", "مسخن", "أمي عاملته"},
         {"أشوف شطارتك ابعتيلي أحلى صورة من النت"}, {"بدي أسمع إشي هادي"}, {"صوريلي حالك وإنتي بتغمزي"}, {"صوريلي حالك بتعملي قهوة وشعرك مرفوع"}, {"ورجيني كيف بتعملي بوز زعلانة"}, {"بدي أشوفك بفستان أزرق عالبلكونة"},
-        {"طيب", "اه", "امم"}, {"بكره الشتا", "بالبرد", "إنتي بتحبيه؟"}, {"صاحبي ماهر خطب اليوم", "وأنا لسا ولا إشي", "عادي مش فارقة"}};
+        {"طيب", "اه", "امم"}, {"بكره الشتا", "بالبرد", "إنتي بتحبيه؟"}, {"صاحبي ماهر خطب اليوم", "وأنا لسا ولا إشي", "عادي مش فارقة"},
+        {"بكرا عندي دكتور", "عالعشرة", "ركبتي منفخة"}, {"عندي مشمرت بالليل", "المزجان خربان هناك"}, {"تعبااااان", "طالع مع الشباب"}, {"زبطت الهيك مع هداك", "الإشي تبع المحل"}, {"المدير مدحني اليوم", "أول مرة من سنة"}, {"كيفك يا حلوة", "شو صار معك اليوم"}};
     if (argc > 4) talks = { // never looked at while the answers were written
         {"اليوم طلعت عالسطح أنظف الخزان", "لقيت فيه عصفور ميت", "نظفته مرتين"}, {"واحد سألني عن الطريق وضيعته", "بعثته عكس الاتجاه", "حاسس بالذنب"}, {"ابن أختي سألني من وين بيجوا الولاد", "قلتله اسأل أمك", "راح سألها قدام الكل"},
         {"لقيت دفتر من الصف الثاني", "خطي كان أحلى من هسا", "وفيه رسمة لبيت"}, {"المي بتنقط من السقف", "الجار اللي فوق مش راضي يصلح", "حطيت سطل"}, {"بفكر أسمي السيارة", "اسم بنت ولا شب؟"}, {"نزلت أشتري خبز ونسيت المصاري", "صاحب الفرن قالي خليها عليك"},
@@ -48,18 +49,20 @@ int main(int argc, char ** argv) {
             std::vector<string> u, r; for (auto & x : n["turns"]) { u.push_back(x["user"]); r.push_back(x["reply"]); } std::vector<const char *> up, rp; for (size_t i = 0; i < u.size(); ++i) { up.push_back(u[i].c_str()); rp.push_back(r[i].c_str()); }
             std::vector<string> su, sr; for (auto & x : n["samples"]) { su.push_back(x[0]); sr.push_back(x[1]); } std::vector<const char *> sup, srp; for (size_t i = 0; i < su.size(); ++i) { sup.push_back(su[i].c_str()); srp.push_back(sr[i].c_str()); }
             json shape, drafts = json::array(); room_stats st{};
-            for (int round = 0; round < 5; ++round) {
-                string raw;
+            const float heat[] = {0.5f, 0.75f, 0.95f, 0.95f, 0.95f}; const int several = n.value("several", 3);
+            for (int from = 0; from < several + 2; from += from ? 2 : several) {
+                const int k = from ? 2 : several; string raw[4];
                 room_set_system(e, n["system"].get<string>().c_str()); room_set_samples(e, sup.data(), srp.data(), (int) sup.size()); room_set_history(e, up.data(), rp.data(), (int) up.size());
-                room_set_heat(e, round == 0 ? 0.5f : round == 1 ? 0.75f : 0.95f); auto s = std::chrono::steady_clock::now(); room_reply_as(e, n["text"].get<string>().c_str(), n["plain"].get<string>().c_str(), [](const char * p, void * x) { *(string *) x += p; }, &raw, &st); all_ms += ms_since(s); first_ms += st.first_token_ms; ++answers; reread += st.prompt_tokens;
-                drafts.push_back(raw); if (round < 2) continue;
-                shape = call({{"do", "choose"}, {"texts", drafts}, {"last", round == 4}});
+                auto s = std::chrono::steady_clock::now(); room_drafts(e, n["text"].get<string>().c_str(), heat + from, k, [](int32_t w, const char * p, void * x) { if (p) ((string *) x)[w] += p; }, raw, &st); all_ms += ms_since(s); first_ms += st.first_token_ms; ++answers; reread += st.prompt_tokens;
+                for (int w = 0; w < k; ++w) drafts.push_back(raw[w]);
+                shape = call({{"do", "choose"}, {"texts", drafts}, {"last", from > 0}});
                 if (shape["more"] != true) break; ++twice;
             }
             for (size_t i = 0; i < drafts.size(); ++i) { string one = drafts[i]; for (auto & ch : one) if (ch == '\n') ch = '|'; printf("     %5.1f  %s\n", i < shape["scores"].size() ? shape["scores"][i].get<double>() : 0.0, one.c_str()); }
             if (shape["own"] != true) { ++wrong; printf("     (her own words)\n"); }
             json parts = json::array(); for (auto & p : shape["parts"]) { printf("SHE  %s\n", p.get<string>().c_str()); parts.push_back({{"text", p}, {"at", T + 2}}); }
             T += 3; call({{"do", "said"}, {"parts", parts}}); T += 40;
+            for (auto & x : h["planned"]) printf("     [%+.1f h] %s\n", (x["at"].get<long long>() - T) / 3600.0, x["text"].get<string>().c_str());
         }
         if (c == 1 || c == 3 || c == 5 || c == 7 || c == 8 || c == 18) { // what she writes when he is silent
             auto weigh = [&](const json & t, const char * kind) { json d = json::array(); for (int i = 0; i < 3; ++i) d.push_back(ask(t, 0.85f, 60)); auto r = call({{"do", "first"}, {"texts", d}, {"kind", t.value("list", string(kind))}}); for (auto & x : d) { string o = x; for (auto & ch : o) if (ch == '\n') ch = '|'; printf("       %s\n", o.c_str()); } printf("%s%s  %s\n", kind, r["own"] == true ? "" : " (ready line)", r["parts"].dump().c_str()); };
@@ -69,5 +72,5 @@ int main(int argc, char ** argv) {
         }
         room_mind_close(m);
     }
-    printf("\nTALK RESULT drafts %d, own words %d, more drafts %d, thought %d (%.0f ms each), first word %.0f ms, whole %.0f ms, read %d tokens each\n", answers, wrong, twice, thought, think_ms / std::max(thought, 1), first_ms / answers, all_ms / answers, reread / answers);
+    printf("\nTALK RESULT rounds %d, own words %d, more drafts %d, thought %d (%.0f ms each), first word %.0f ms, whole %.0f ms, read %d tokens each\n", answers, wrong, twice, thought, think_ms / std::max(thought, 1), first_ms / answers, all_ms / answers, reread / answers);
 }
