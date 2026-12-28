@@ -1,0 +1,22 @@
+name: small
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          pip install -q insightface==0.7.3 onnxruntime opencv-python-headless "numpy<2" 2>&1 | tail -2
+          gh release download master-1350-f8259ea -R leejet/stable-diffusion.cpp -p '*Linux-Ubuntu-24.04-x86_64.zip' -D rel; mkdir bin; unzip -q rel/*.zip -d bin
+          g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2" || echo "missing $1"; }
+          g dit.gguf unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g llm.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & g bonsai.gguf Kuau/bonsai-image-ternary-4B-FLUX2-klein-GGUF/resolve/main/bonsai-flux2-klein-ternary-q2_k.gguf & wait
+          curl -s https://huggingface.co/api/models/Kuau/bonsai-image-ternary-4B-FLUX2-klein-GGUF | python -c "import json,sys;print([s['rfilename'] for s in json.load(sys.stdin).get('siblings',[])])"; ls -la *.gguf *.safetensors
+          python tools/img/small.py 2>&1; tar czf small.tgz out
+          gh release create small-${{ github.run_number }} small.tgz -t "small ${{ github.run_number }}" -n "test pictures"
