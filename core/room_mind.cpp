@@ -1351,9 +1351,12 @@ struct room_mind {
     // "شو حكيتلك مبارح؟": his own sentences of that day, the ones with something in them.
     string that_day(const string & text) {
         const auto w = pieces(text); int back = says(text, {"اول مبارح"}) ? 2 : says(text, {"مبارح"}) ? 1 : says(text, {"الصبح", "اليوم", "قبل شوي"}) ? 0 : -1; if (back < 0) return "";
-        const long long day = local(now, off).daynum - back; string o; int n = 0;
+        const long long day = local(now, off).daynum - back; string o;
         auto rows = run("SELECT text, at FROM message WHERE mine=1 AND at>=? AND at<? AND (media IS NULL OR media='callsaid') ORDER BY at", {day * 86400 - off, std::min(now - 60, (day + 1) * 86400 - off)});
-        for (auto & r : rows) { const string t = trim(statements(r["text"])); if (weighty(t).size() < 2 || forbidden(t) || about_memory(t) || greeting(t)) continue; if (n++ >= 6) break; o += (o.empty() ? "" : "، ") + string("«") + cut(t, 80) + "»"; }
+        vector<std::pair<double, size_t>> heavy; vector<string> all; // of a long day the things that mattered, in the order he told them
+        for (auto & r : rows) { const string t = trim(statements(r["text"])); if (weighty(t).size() < 2 || forbidden(t) || about_memory(t) || greeting(t)) continue; heavy.push_back({(hurting(t) || !hurt_part(t).first.empty() || good_news(t) ? 4.0 : 0) + (weighing(t) || !plans_in(t, r["at"], off).empty() ? 2.0 : 0) + 0.2 * (double) std::min<size_t>(weighty(t).size(), 8), all.size()}); all.push_back(t); }
+        std::stable_sort(heavy.begin(), heavy.end(), [](auto & a, auto & b) { return a.first > b.first; }); if (heavy.size() > 6) heavy.resize(6); std::sort(heavy.begin(), heavy.end(), [](auto & a, auto & b) { return a.second < b.second; });
+        for (auto & x : heavy) { o += (o.empty() ? "" : "، ") + string("«") + cut(all[x.second], 80) + "»"; }
         return o.empty() ? "" : string("حكالك ") + ago(back) + ": " + o;
     }
     string turn_core(const string & text) {

@@ -6,6 +6,7 @@ import UIKit
 enum SelfTest {
     static func run() async {
         var bad = 0
+        Stand.ready()
         func check(_ name: String, _ ok: Bool, _ note: String = "") { print("SELFTEST \(ok ? "ok" : "FAILED") \(name) \(note)"); if !ok { bad += 1 } }
         do {
             let t = Date()
@@ -99,6 +100,18 @@ enum SelfTest {
     }
 }
 
+/// The app is built empty, so on the build machine it gets a few plain lines to try things with. Never used once she has moved in.
+@MainActor
+enum Stand {
+    static func ready() {
+        guard Persona.character == nil else { return }
+        let lines: JSON = ["before": ["{w} الساعة {t}، لا تتأخر"], "after": ["كيف مشي الحال؟"], "before_day": ["اليوم {w}"], "before_do": ["لا تنسى {w}"], "after_do": ["عملتها؟"], "noted": ["{t}؟ ماشي"],
+                           "status_morning": ["مين صاحي؟", "قهوة أول"], "status_noon": ["يوم طويل بلا سبب", "وين الشمس"], "status_evening": ["حلقة وحدة وبنام", "شاي ونعنع"], "status_night": ["نعسانة وعنيدة", "الليل طويل"], "status_photo": ["هيك اليوم"],
+                           "presence_night": ["بالتخت"], "presence_morning": ["بتشرب قهوة"], "presence_noon": ["بتوكل إشي"], "presence_evening": ["عالبلكونة"]]
+        _ = try? Mind.shared.call("base", ["id": Persona.id, "name": Persona.name, "character": ["format": "character-update", "version": 1, "needs": 6, "lines": lines] as JSON])
+    }
+}
+
 /// Started with -demo by the build machine: a made-up chat, so the screens can be looked at there.
 @MainActor
 enum Demo {
@@ -110,6 +123,7 @@ enum Demo {
 
     static func fill() {
         guard page != nil else { return }
+        Stand.ready()
         UserDefaults.standard.set(false, forKey: "lock")
         UserDefaults.standard.set(page == "wall" ? 3 : 0, forKey: "wall")
         let mind = Mind.shared, t = Int(Date().timeIntervalSince1970) - 4000
