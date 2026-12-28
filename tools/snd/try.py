@@ -15,13 +15,16 @@ if which == "omni":
 elif which == "vox":
     from huggingface_hub import snapshot_download
     from voxcpm import VoxCPM
-    d = snapshot_download("VoxCPM-Kernel/VoxCPM2-Arabic-Dialects", ignore_patterns=["adapters/*"]); a = snapshot_download("VoxCPM-Kernel/VoxCPM2-Arabic-Dialects", allow_patterns=["adapters/palestinian/*"]) + "/adapters/palestinian"
-    print(open(a + "/lora_config.json").read()[:900])
-    from voxcpm.model.voxcpm2 import LoRAConfig
-    c = json.load(open(a + "/lora_config.json")); c = c.get("lora_config", c); ok = set(getattr(LoRAConfig, "model_fields", None) or LoRAConfig.__dataclass_fields__)
-    m = VoxCPM.from_pretrained(d, load_denoiser=False, optimize=False, device="cpu", lora_config=LoRAConfig(**{k: v for k, v in c.items() if k in ok}), lora_weights_path=a)
+    d = snapshot_download("VoxCPM-Kernel/VoxCPM2-Arabic-Teacher-v3"); g = json.load(open(d + "/dialects.json")); print(json.dumps(g, ensure_ascii=False)[:900])
+    def find(x): # the mark that stands before a Palestinian sentence
+        if isinstance(x, dict):
+            if isinstance(x.get("palestinian"), str): return x["palestinian"]
+            for v in x.values():
+                if (r := find(v)): return r
+    tag = find(g) or ""; print("TAG", tag)
+    m = VoxCPM.from_pretrained(d, load_denoiser=False, optimize=False, device="cpu")
     for i, t in enumerate(L):
-        for s in range(2): keep(f"{i}-{s}", m.generate(text=bare(t), prompt_wav_path=REF, prompt_text=SAID, reference_wav_path=REF, seed=s, retry_badcase_max_times=1), 48000)
+        for s in range(2): keep(f"{i}-{s}", m.generate(text=tag + bare(t), reference_wav_path=REF, seed=s, retry_badcase_max_times=1), 48000)
 else:
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from ncodec.codec import TTSCodec

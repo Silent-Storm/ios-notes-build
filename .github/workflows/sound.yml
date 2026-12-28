@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 170
     strategy:
       fail-fast: false
-      matrix: { which: [omni, vox, sofi] }
+      matrix: { which: [vox, sofi] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,10 +21,11 @@ jobs:
           case ${{ matrix.which }} in
             omni) pip install -q git+https://github.com/Oddadmix/Lahgtna-OmniVoice.git 2>&1 | tail -3 ;;
             vox) pip install -q voxcpm 2>&1 | tail -3 ;;
-            sofi) pip install -q "transformers<5" librosa einops onnxruntime soundfile accelerate git+https://github.com/ysharma3501/FlashSR.git 2>&1 | tail -3
+            sofi) pip install -q "transformers>=5" librosa einops onnxruntime soundfile accelerate git+https://github.com/ysharma3501/FlashSR.git 2>&1 | tail -3
                   git clone -q --depth 1 https://github.com/ysharma3501/FastBiCodec codec
                   sed -i 's/cuda:0/cpu/g; s/\.half()//g; s/float16/float32/g; s/CUDAExecutionProvider/CPUExecutionProvider/g' $(find codec/ncodec -name '*.py')
-                  pip install -q ./codec 2>&1 | tail -2 ;;
+                  pip install -q ./codec 2>&1 | tail -2
+                  pip install -q --force-reinstall --no-deps torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu ;;
           esac
           pip install -q soundfile
           ffmpeg -v error -y -i tools/snd/ref.flac tools/snd/ref.wav
