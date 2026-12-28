@@ -412,7 +412,7 @@ final class ChatModel: ObservableObject {
             let several = next["several"] as? Int ?? 3
             for round in 0..<(several + 2) {
                 let buffer = ReplyBuffer()
-                let result = await engine.reply(to: text, plain: plain, system: system, samples: Self.samples(next), turns: turns) { buffer.append($0) }
+                let result = await engine.reply(to: text, plain: plain, system: system, samples: Self.samples(next), turns: turns, heat: round == 0 ? 0.5 : round == 1 ? 0.75 : 0.95) { buffer.append($0) }
                 guard !Task.isCancelled, result.status != ROOM_CANCELLED else { return }
                 if result.status == ROOM_TOO_LONG { problem = "رسالتك أطول من اللازم، قسّمها."; return }
                 if result.status == ROOM_ERROR { problem = "صار خطأ بالعقل. جرّب تبعت مرة ثانية."; return }

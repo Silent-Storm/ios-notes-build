@@ -38,7 +38,7 @@ final class Engine: @unchecked Sendable {
     }
 
     /// Brings the engine in line with the mind, then answers.
-    func reply(to text: String, plain: String, system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)],
+    func reply(to text: String, plain: String, system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)], heat: Float = 0.8,
                onPiece: @escaping (String) -> Void) async -> ReplyStats {
         await withCheckedContinuation { (done: CheckedContinuation<ReplyStats, Never>) in
             queue.async {
@@ -51,6 +51,7 @@ final class Engine: @unchecked Sendable {
                 room_set_system(handle, system)
                 Self.withPairs(turns) { room_set_history(handle, $0, $1, $2) }
 
+                room_set_heat(handle, heat)
                 let box = Unmanaged.passRetained(PieceBox(onPiece))
                 let status = room_reply_as(handle, text, plain, Self.forward, box.toOpaque(), &stats)
                 box.release()

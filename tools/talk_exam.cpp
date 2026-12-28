@@ -52,7 +52,7 @@ int main(int argc, char ** argv) {
             for (int round = 0; round < 5; ++round) {
                 string raw;
                 room_set_system(e, n["system"].get<string>().c_str()); room_set_samples(e, sup.data(), srp.data(), (int) sup.size()); room_set_history(e, up.data(), rp.data(), (int) up.size());
-                auto s = std::chrono::steady_clock::now(); room_reply_as(e, n["text"].get<string>().c_str(), n["plain"].get<string>().c_str(), [](const char * p, void * x) { *(string *) x += p; }, &raw, &st); all_ms += ms_since(s); first_ms += st.first_token_ms; ++answers; reread += st.prompt_tokens;
+                room_set_heat(e, round == 0 ? 0.5f : round == 1 ? 0.75f : 0.95f); auto s = std::chrono::steady_clock::now(); room_reply_as(e, n["text"].get<string>().c_str(), n["plain"].get<string>().c_str(), [](const char * p, void * x) { *(string *) x += p; }, &raw, &st); all_ms += ms_since(s); first_ms += st.first_token_ms; ++answers; reread += st.prompt_tokens;
                 drafts.push_back(raw); if (round < 2) continue;
                 shape = call({{"do", "choose"}, {"texts", drafts}, {"last", round == 4}});
                 if (shape["more"] != true) break; ++twice;

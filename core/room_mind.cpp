@@ -779,7 +779,7 @@ struct room_mind {
         const json known = setting("situation", nullptr); if (known.is_object() && known.value("text", "") == text) return none;
         // The small brain understands Palestinian well but finds it hard to think in it. So she thinks in the language it knows best,
         // what happened and what one would say to him, and only the saying is Palestinian. The thought is never shown.
-        string talk; int n = 0; for (auto & x : run("SELECT mine, text FROM (SELECT id, mine, text FROM message WHERE at<=? AND kind!='later' AND (media IS NULL OR media!='call') AND id<=(SELECT coalesce(max(id),0) FROM message WHERE mine=0 AND kind!='later' AND at<=?) ORDER BY id DESC LIMIT 6) ORDER BY id", {now, now})) if (!forbidden(x["text"])) { string l = cut(x["text"], 140); for (auto & c : l) if (c == '\n') c = ' '; talk += string(x["mine"] == 1 ? "He: " : "She: ") + l + "\n"; ++n; }
+        string talk; int n = 0; for (auto & x : run("SELECT mine, text FROM (SELECT id, mine, text FROM message WHERE at<=? AND kind!='later' AND (media IS NULL OR media!='call') AND id<=(SELECT coalesce(max(id),0) FROM message WHERE mine=0 AND kind!='later' AND at<=?) ORDER BY id DESC LIMIT 3) ORDER BY id", {now, now})) if (!forbidden(x["text"])) { string l = cut(x["text"], 140); for (auto & c : l) if (c == '\n') c = ' '; talk += string(x["mine"] == 1 ? "He: " : "She: ") + l + "\n"; ++n; }
         string one = text; for (auto & c : one) if (c == '\n') c = ' ';
         const string who = tune().value("role", false) ? "the man she loves" : "her friend";
         return {{"none", false}, {"text", text}, {"limit", 90}, {"system", "Palestinian text messages from " + who + ". Say in English what happened, how he feels, and the one short thing a warm, quick-witted 24-year-old woman texts back about exactly that."},
@@ -788,12 +788,12 @@ struct room_mind {
                 "He: صاحبي نسي موعدنا\n(صاحبي = my friend)\nhappened: his friend forgot that they were meeting\nfeels: let down\nsay: And you were standing there waiting? Next time he pays for the coffee.\n\n"
                 "He: رح أصبغ الباب أحمر\nhappened: he is going to paint the door red\nfeels: excited\nsay: Red? The whole street will know your house now.\n\n"
                 "She: وين إنت؟\nHe: لسا بستنى الدور\n(لسا = still; بستنى = waiting; الدور = the turn, queue)\nhappened: he is still waiting for his turn\nfeels: bored\nsay: How many people are in front of you? Talk to me until they call you.\n\n"
-                "He: ركبت الرف لحالي\n(ركبت = installed; لحالي = by myself)\nhappened: he put up the shelf by himself\nfeels: proud\nsay: By yourself? Now I have a list of things for you to fix.\n\n") + talk + "He: " + cut(one, 300) + "\n" + (meanings(text).empty() ? "" : "(" + meanings(text) + ")\n") + "happened:"},
-            {"grammar", "root ::= \" \" l \"\\nfeels: \" f \"\\nsay: \" y\nl ::= [a-zA-Z0-9 ,.'-]{4,110}\nf ::= [a-z ,]{3,30}\ny ::= [a-zA-Z0-9 ,.'?!-]{6,150}"}};
+                "He: ركبت الرف لحالي\n(ركبت = installed; لحالي = by myself)\nhappened: he put up the shelf by himself\nfeels: proud\nsay: By yourself? Now I have a list of things for you to fix.\n\n") + talk + "He: " + cut(one, 300) + "\n" + (meanings(text).empty() ? "" : "(" + meanings(text) + ")\n") + "\nWrite the three lines for his last message."},
+            {"grammar", "root ::= \"happened: \" (\"he \" | \"his \" | \"somebody \" | \"nobody \" | \"the \" | \"they \" | \"it \") l \"\\nfeels: \" f \"\\nsay: \" y\nl ::= [a-zA-Z0-9 ,.'-]{4,110}\nf ::= [a-z ,]{3,30}\ny ::= [a-zA-Z0-9 ,.'?!-]{6,150}"}};
     }
     json think_done(const string & text, const string & out) {
         auto field = [&](const string & k) { size_t a = out.find(k); if (a == string::npos) return string(); a += k.size(); return trim(out.substr(a, out.find('\n', a) - a)); };
-        json t = {{"text", text}, {"happened", trim(out.substr(0, out.find('\n')))}, {"feels", field("feels: ")}, {"say", field("say: ")}};
+        json t = {{"text", text}, {"happened", field("happened: ")}, {"feels", field("feels: ")}, {"say", field("say: ")}};
         for (auto k : {"happened", "say"}) if (!decent(t[k])) t[k] = "";
         set("situation", t);
         return t;

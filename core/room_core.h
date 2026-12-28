@@ -50,6 +50,7 @@ room_status   room_reply_as(room_engine * e, const char * text, const char * pla
 room_status   room_warm(room_engine * e); // reads the conversation in advance, so the next answer starts at once
 void           room_cancel(room_engine * e); // safe from any thread
 void           room_enough(room_engine * e); // ends the current answer here and keeps the conversation; safe from any thread
+void           room_set_heat(room_engine * e, float temperature); // how freely the next answers pick their words
 void           room_reset(room_engine * e);  // forget the conversation
 void           room_set_system(room_engine * e, const char * system_prompt); // cheap when unchanged
 // Replaces the built-in sample exchanges. n = 0 brings them back. Cheap when unchanged.

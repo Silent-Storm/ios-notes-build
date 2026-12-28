@@ -45,6 +45,7 @@ struct room_engine {
     llama_model *       model = nullptr;
     llama_context *     ctx   = nullptr;
     llama_sampler *     smpl  = nullptr;
+    uint32_t            seed  = 1;         // moved on with every new chain, so two drafts never repeat each other
     llama_batch_ext *   batch = nullptr;
     const llama_vocab * vocab = nullptr;
     room_options       opts{};
@@ -133,6 +134,18 @@ room_options room_default_options(void) {
     return o;
 }
 
+void room_set_heat(room_engine * e, float temperature) {
+    if (!e) return;
+    std::lock_guard<std::mutex> l(e->mu);
+    if (e->smpl) llama_sampler_free(e->smpl);
+    e->smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(e->smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(e->vocab), 128, 1.0f, 0.0f, 0.5f));
+    llama_sampler_chain_add(e->smpl, llama_sampler_init_top_k(40));
+    llama_sampler_chain_add(e->smpl, llama_sampler_init_top_p(0.9f, 1));
+    llama_sampler_chain_add(e->smpl, llama_sampler_init_temp(temperature));
+    llama_sampler_chain_add(e->smpl, llama_sampler_init_dist(e->seed++));
+}
+
 room_engine * room_open(const char * path, const char * system, room_options o, char * err, int32_t err_len) {
     auto fail = [&](const char * m) { if (err && err_len > 0) snprintf(err, err_len, "%s", m); };
     static std::once_flag once;
@@ -178,12 +191,8 @@ room_engine * room_open(const char * path, const char * system, room_options o, 
     }
 
     e->batch = llama_batch_ext_init(e->ctx);
-    e->smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(e->smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(e->vocab), 128, 1.0f, 0.0f, 0.5f));
-    llama_sampler_chain_add(e->smpl, llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(e->smpl, llama_sampler_init_top_p(0.9f, 1));
-    llama_sampler_chain_add(e->smpl, llama_sampler_init_temp(o.temperature));
-    llama_sampler_chain_add(e->smpl, llama_sampler_init_dist(o.seed ? o.seed : LLAMA_DEFAULT_SEED));
+    e->seed = o.seed ? o.seed : LLAMA_DEFAULT_SEED;
+    room_set_heat(e, o.temperature);
     return e;
 }
 
