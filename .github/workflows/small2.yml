@@ -6,7 +6,10 @@ permissions:
 jobs:
   make:
     runs-on: ubuntu-latest
-    timeout-minutes: 110
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix: { w: [coffee, shop, balcony, dinner], f: [t, b] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,6 +22,7 @@ jobs:
           mkdir -p out; gh release download small-1 -R "$GITHUB_REPOSITORY" -p small.tgz -D old && tar xzf old/small.tgz -C old && cp old/out/face.png out/
           g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2" || echo "missing $1"; }
           g llm.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & g t.gguf datGryphon/Bonsai-Image-Ternary-4B-GGUF/resolve/main/bonsai-image-ternary-4B-Q2_0-v2.gguf & g b.gguf rupeshs/FastSD-Flux2-GGUF/resolve/main/bonsai_image_4b-q1_0.gguf & wait
+          [ ${{ matrix.f }} = t ] && rm -f b.gguf || rm -f t.gguf
           ls -la *.gguf *.safetensors
-          python tools/img/small2.py 2>&1; tar czf smallb.tgz out
-          gh release create smallb-${{ github.run_number }} smallb.tgz -t "small ${{ github.run_number }}" -n "test pictures"
+          python tools/img/small2.py ${{ matrix.w }} 2>&1 || true; tar czf ${{ matrix.w }}-${{ matrix.f }}.tgz out
+          gh release create smallb-${{ github.run_number }} -t "small ${{ github.run_number }}" -n "test pictures" 2>/dev/null || true; sleep $((RANDOM % 9)); gh release upload smallb-${{ github.run_number }} ${{ matrix.w }}-${{ matrix.f }}.tgz --clobber
