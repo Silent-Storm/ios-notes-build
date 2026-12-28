@@ -47,6 +47,8 @@ static string world_question(const string & t) { // the words worth looking up, 
     static const std::set<string> do_ = {"اطبخ", "اشتري", "احضر", "اقرا", "اهدي", "اتعلم", "اتفرج"}, or_ = {"اغير", "اشتري", "اترك", "اسافر", "اتعلم", "ادرس", "ابيع", "احكي", "اعتذر", "اسامح"};
     const bool with_her = says(t, {"معك", "الك", "عندك", "نفسك", "احكيلك"});
     if (!with_her && w.size() > 1 && ((w[0] == "شو" && do_.count(w[1])) || (or_.count(w[0]) && std::count(w.begin(), w.end(), "ولا")))) { string all; for (size_t i = 0; i < w.size() && i < 6; ++i) all += (i ? " " : "") + w[i]; return all; }
+    const auto we = decode(w.size() > 1 ? w[1] : ""); static const std::set<string> two = {"بنحكي", "بنتخانق", "بنلتقي", "بنطلع", "بنزعل", "بنضل", "بنكون", "بنشوف"}; // "ليش بنتثاوب": we, all of us
+    if (!with_her && ((w[0] == "ليش" && we.size() > 3 && we[0] == 0x628 && we[1] == 0x646 && !two.count(w[1])) || ((w[0] == "اذا" || w[0] == "لو") && says(t, {"شو بصير", "شو بيصير"}) && !says(t, {"بيناتنا", "انا وانتي"})))) { string all; for (size_t i = 0; i < w.size() && i < 7; ++i) all += (i ? " " : "") + w[i]; return all; }
     string o; int n = 0; static const std::set<string> fine = {"بتعرفي", "تعرفي", "احكيلي", "قوليلي"};
     for (auto & x : w) { if ((mine.count(x) && x != "في" && !(x == "لازم" && (w[0] == "ليش" || w[0] == "كم" || w[0] == "كيف"))) || ours.count(x)) return ""; if (her_verb(x) && !fine.count(x)) return ""; if (!ask.count(x) && n < 5) { o += (o.empty() ? "" : " ") + x; ++n; } }
     return n ? o : "";
