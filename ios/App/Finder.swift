@@ -4,16 +4,17 @@ struct Found {
     let kind, title, more, link, source: String
     let image: URL?
     let extraLink: String?
+    var preview: URL? = nil
     var json: JSON { ["kind": kind, "title": title, "more": more] }
 }
 
-/// Looks things up for her: songs in Apple's public catalogue, pictures on Wikimedia Commons, facts on Arabic Wikipedia.
+/// Looks things up for her: songs in Apple's public catalogue, pictures on Openverse and Wikimedia Commons, facts on Arabic Wikipedia.
 /// Only the search words are sent. No account, no key, no cookies.
 enum Finder {
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 12
-        c.httpAdditionalHeaders = ["User-Agent": "Room/0.4 (personal iPhone app)"]
+        c.httpAdditionalHeaders = ["User-Agent": "Room/0.5 (personal iPhone app)"]
         c.httpCookieAcceptPolicy = .never
         return URLSession(configuration: c)
     }()
@@ -48,10 +49,27 @@ enum Finder {
         var tube = URLComponents(string: "https://www.youtube.com/results")!
         tube.queryItems = [URLQueryItem(name: "search_query", value: "\(name) \(artist)")]
         let art = (s["artworkUrl100"] as? String)?.replacingOccurrences(of: "100x100", with: "600x600")
-        return Found(kind: "song", title: "\(name)، \(artist)", more: "", link: tube.url!.absoluteString, source: "يوتيوب", image: art.flatMap(URL.init(string:)), extraLink: link)
+        return Found(kind: "song", title: "\(name)، \(artist)", more: "", link: link, source: "Apple Music", image: art.flatMap(URL.init(string:)), extraLink: tube.url!.absoluteString, preview: (s["previewUrl"] as? String).flatMap(URL.init(string:)))
     }
 
+    /// Both places are asked at once. The best of each come first in turn, so "another one" is the next good one and not a repeat.
     private static func picture(_ query: String, _ seed: Int) async throws -> Found? {
+        async let a = try? openverse(query)
+        async let b = try? commons(query)
+        let one = await a ?? [], two = await b ?? []
+        var all: [Found] = []
+        for i in 0..<max(one.count, two.count) { if i < one.count { all.append(one[i]) }; if i < two.count { all.append(two[i]) } }
+        guard !all.isEmpty else {
+            let words = query.split(separator: " ")
+            return words.count > 2 ? try await picture(words.prefix(2).joined(separator: " "), seed) : nil // too exact a wish finds nothing
+        }
+        var google = URLComponents(string: "https://www.google.com/search")!
+        google.queryItems = [URLQueryItem(name: "tbm", value: "isch"), URLQueryItem(name: "q", value: query)]
+        let f = all[seed % all.count]
+        return Found(kind: f.kind, title: f.title, more: "", link: f.link, source: f.source, image: f.image, extraLink: google.url!.absoluteString)
+    }
+
+    private static func commons(_ query: String) async throws -> [Found] {
         let r = try await get("https://commons.wikimedia.org/w/api.php", [
             "action": "query", "format": "json", "generator": "search", "gsrsearch": "\(query) filetype:bitmap", "gsrnamespace": "6", "gsrlimit": "20",
             "prop": "imageinfo", "iiprop": "url|mime|extmetadata", "iiurlwidth": "900"])
@@ -61,7 +79,16 @@ enum Finder {
             let title = (p["title"] as? String ?? "").replacingOccurrences(of: "File:", with: "").replacingOccurrences(of: #"\.\w+$"#, with: "", options: .regularExpression).replacingOccurrences(of: "_", with: " ")
             return Found(kind: "picture", title: title, more: "", link: link, source: "ويكيميديا كومنز", image: URL(string: thumb), extraLink: nil)
         }
-        return good.isEmpty ? nil : good[seed % good.count]
+        return good
+    }
+
+    /// Photographs under open licences from many collections. Works without an account, a few searches a minute.
+    private static func openverse(_ query: String) async throws -> [Found] {
+        let r = try await get("https://api.openverse.org/v1/images/", ["q": query, "page_size": "20", "category": "photograph", "mature": "false"])
+        return (r["results"] as? [JSON] ?? []).compactMap { p -> Found? in
+            guard let thumb = p["thumbnail"] as? String, let link = p["foreign_landing_url"] as? String, p["mature"] as? Bool != true, (p["width"] as? Int ?? 0) >= 800 else { return nil }
+            return Found(kind: "picture", title: p["title"] as? String ?? query, more: "", link: link, source: p["source"] as? String ?? "Openverse", image: URL(string: thumb), extraLink: nil)
+        }
     }
 
     private static func fact(_ query: String) async throws -> Found? {

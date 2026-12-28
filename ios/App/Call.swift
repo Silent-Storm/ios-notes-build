@@ -31,8 +31,16 @@ final class CallModel: ObservableObject {
         guard state == .none else { return }
         guard PartsStore.shared.ready("calls") else { return }
         state = .ringing
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        hers = true
+        Ring.shared.start(hers: true)
+        work = Task { [weak self] in // nobody rings for ever
+            try? await Task.sleep(for: .seconds(40))
+            guard !Task.isCancelled, let self, self.state == .ringing else { return }
+            self.work = nil
+            self.hangUp()
+        }
     }
+    private var hers = false
 
     func dial() {
         guard PartsStore.shared.ready("calls") else {
@@ -43,7 +51,10 @@ final class CallModel: ObservableObject {
     }
 
     func answer() {
+        if state == .ringing { work?.cancel(); work = nil } else { hers = false }
         guard work == nil else { return }
+        Ring.shared.stop()
+        if !hers { Ring.shared.start(hers: false) }
         state = .opening
         work = Task { [weak self] in await self?.run() }
     }
@@ -51,6 +62,8 @@ final class CallModel: ObservableObject {
     func hangUp() {
         guard state != .none else { return }
         work?.cancel(); work = nil
+        Ring.shared.stop()
+        early?.cancel(); early = nil
         listener.stop()
         stopAudio()
         watching.forEach { NotificationCenter.default.removeObserver($0) }
@@ -61,6 +74,7 @@ final class CallModel: ObservableObject {
         Task { await Ears.shared.close() }
         began = nil; heldAt = nil; heardText = ""
         muted = false
+        hers = false
         state = .none
     }
 
@@ -86,7 +100,7 @@ final class CallModel: ObservableObject {
             for _ in 0..<60 where ChatModel.shared.phase == .opening || ChatModel.shared.phase == .closed { try? await Task.sleep(for: .seconds(1)) }
             guard !Task.isCancelled else { return }
             do { try self.startAudio() } catch { self.fail("المايكروفون ما اشتغل: \(error.localizedDescription)"); return }
-            await self.speak(["رجعت؟ كنت بستناك", "آه، رجعتلي. كمّل", "هيك بتتركني معلقة؟ يلا احكي"].randomElement()!)
+            await self.speak("آه، رجعت؟ كمّل، سامعتك")
             await self.talk()
         }
     }
@@ -112,13 +126,14 @@ final class CallModel: ObservableObject {
         guard await Ears.shared.open(PartsStore.files.first { $0.key == "ears" }!.url) else { fail("ملف المكالمات خربان. احذفه من الإعدادات ونزّله من جديد."); return }
         guard !Task.isCancelled else { return }
         await ChatModel.shared.callWarm() // the conversation is read while it rings
-        if fillers.isEmpty { for t in ["ممم", "اه", "طيب"] { if let s = try? await Voice.shared.say(t) { fillers.append(s) } } }
+        if fillers.isEmpty { for t in ["ممم", "ممم، استنى أفكر"] { if let s = try? await Voice.shared.say(t) { fillers.append(s) } } }
         guard !Task.isCancelled else { return }
+        Ring.shared.stop()
         do { try startAudio(); watch() } catch { fail("المايكروفون ما اشتغل: \(error.localizedDescription)"); return }
         began = Date()
         UIApplication.shared.isIdleTimerDisabled = true // a dark screen would end the call
         state = .thinking
-        if let hello = await ChatModel.shared.callGreeting() { await speak(hello) }
+        if let hello = await ChatModel.shared.callGreeting(hers: hers) { await speak(hello) }
         await talk()
     }
 
@@ -130,11 +145,14 @@ final class CallModel: ObservableObject {
             state = .thinking
             interrupted = false
             let t0 = Date()
-            let words = await Ears.shared.hear(sound)
+            // What he said was already being understood while he was falling silent.
+            let words: String
+            if let early, listener.unchanged { words = await early.value } else { early?.cancel(); words = await Ears.shared.hear(sound) }
+            early = nil
             guard !Task.isCancelled else { return }
             guard !words.isEmpty else { // she says so once, instead of a silence he cannot explain
                 missed += 1
-                if missed == 2 { missed = 0; await speak(["ما سمعتك منيح، عيدها", "شو؟ الصوت مش واضح"].randomElement()!) }
+                if missed == 2 { missed = 0; await speak("ما سمعتك منيح، عيدها") }
                 continue
             }
             missed = 0
@@ -142,7 +160,13 @@ final class CallModel: ObservableObject {
             let heard = Date().timeIntervalSince(t0), t1 = Date()
             var first: Double?
             queued = 0
-            if let filler = fillers.randomElement(), Double.random(in: 0...1) < 0.6 { enqueue(filler) }
+            // When it takes her a moment she says so, like anyone on the phone.
+            let deep = ChatModel.shared.needsThought(words)
+            let hum = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(deep ? 500 : 1600))
+                guard !Task.isCancelled, let self, self.state == .thinking, !self.interrupted, let filler = deep ? self.fillers.last : self.fillers.first else { return }
+                self.enqueue(filler)
+            }
             // Each sentence is spoken as soon as it is ready, while she still thinks about the next.
             let (lines, feed) = AsyncStream<String>.makeStream()
             let thinking = Task { @MainActor in await ChatModel.shared.callAnswer(to: words) { feed.yield($0) }; feed.finish() }
@@ -151,15 +175,25 @@ final class CallModel: ObservableObject {
                 if first == nil { first = Date().timeIntervalSince(t1) }
                 let t2 = Date()
                 guard let sound = try? await Voice.shared.say(line), !Task.isCancelled, !interrupted else { continue }
+                hum.cancel()
                 times = (heard, first ?? 0, Date().timeIntervalSince(t2))
                 state = .speaking
                 enqueue(sound)
             }
+            hum.cancel()
             if Task.isCancelled { thinking.cancel(); return }
             await thinking.value
             await drain()
             listener.reset()
         }
+    }
+
+    private var early: Task<String, Never>?
+    /// He seems to be done: listening back starts now, and is thrown away if he goes on.
+    private func maybeDone(_ sound: [Float]) {
+        guard state == .listening else { return }
+        early?.cancel()
+        early = Task { await Ears.shared.hear(sound) }
     }
 
     private func enqueue(_ sound: [Float]) {
@@ -168,12 +202,15 @@ final class CallModel: ObservableObject {
         let left = max(0, queued - Date().timeIntervalSince(startedAt))
         startedAt = Date(); queued = left + Double(sound.count) / 24_000
         voice.scheduleBuffer(buffer, completionHandler: nil)
-        if !voice.isPlaying { voice.play() }
+        voice.play() // the player may still call itself playing after the sound engine was started anew
     }
 
     /// Waits until everything was heard, by the clock: the player's own callback never comes when a call is cut.
     private func drain() async {
-        while !Task.isCancelled, !interrupted, Date().timeIntervalSince(startedAt) < queued + 0.2 { try? await Task.sleep(for: .milliseconds(60)) }
+        while !Task.isCancelled, !interrupted, Date().timeIntervalSince(startedAt) < queued + 0.2 {
+            if !audio.isRunning { restartAudio() } // headphones came or went in the middle of a word
+            try? await Task.sleep(for: .milliseconds(60))
+        }
         queued = 0
     }
 
@@ -189,17 +226,20 @@ final class CallModel: ObservableObject {
         let input = audio.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else { throw MindError(errorDescription: "ما في مايكروفون") }
-        listener.start(format) { @Sendable [weak self] value in Task { @MainActor [weak self] in self?.level = value } }
+        listener.start(format, early: { @Sendable [weak self] sound in Task { @MainActor [weak self] in self?.maybeDone(sound) } }) { @Sendable [weak self] value in Task { @MainActor [weak self] in self?.level = value } }
         if tapped { input.removeTap(onBus: 0) }
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { @Sendable [listener] buffer, _ in listener.take(buffer) }
         tapped = true
         audio.prepare()
         try audio.start()
+        voice.stop() // a player left over from before the change would swallow the next words
+        voice.play()
     }
 
     private func stopAudio() {
         if tapped { audio.inputNode.removeTap(onBus: 0); tapped = false }
-        if audio.isRunning { voice.stop(); audio.stop() }
+        if voice.engine != nil { voice.stop() }
+        audio.stop()
     }
 
     /// Headphones coming or going stop the sound engine, so it is started again. A real phone call puts this one on hold.
@@ -250,12 +290,17 @@ final class CallModel: ObservableObject {
         private var muted = false
         private var waiting: CheckedContinuation<[Float]?, Never>?
         private var show: ((Float) -> Void)?
+        private var early: (([Float]) -> Void)?
+        /// Nothing more was said since the early listen began.
+        private var same = false
+        var unchanged: Bool { lock.lock(); defer { lock.unlock() }; return same }
 
-        func start(_ input: AVAudioFormat, show: @escaping @Sendable (Float) -> Void) {
+        func start(_ input: AVAudioFormat, early: @escaping @Sendable ([Float]) -> Void, show: @escaping @Sendable (Float) -> Void) {
             lock.lock(); defer { lock.unlock() }
             converter = AVAudioConverter(from: input, to: format)
             cutter = Cutter()
             self.show = show
+            self.early = early
         }
 
         func next() async -> [Float]? {
@@ -264,6 +309,7 @@ final class CallModel: ObservableObject {
                     lock.lock()
                     if Task.isCancelled { lock.unlock(); c.resume(returning: nil); return }
                     cutter.clear()
+                    same = false
                     waiting = c
                     lock.unlock()
                 }
@@ -293,8 +339,10 @@ final class CallModel: ObservableObject {
                 given = true; status.pointee = .haveData; return buffer
             }
             let done = cutter.add(Array(UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength))))
-            let level = cutter.level, show = self.show
+            let level = cutter.level, show = self.show, pause = cutter.pause, early = self.early
+            if pause != nil { same = true } else if cutter.goesOn { same = false }
             lock.unlock()
+            if done == nil, let pause { early?(pause) }
             show?(level)
             if let done { finish(done) }
         }
@@ -307,6 +355,8 @@ final class CallModel: ObservableObject {
         private var before: [Float] = [], sound: [Float] = [], rest: [Float] = [], recent: [Float] = []
         private var loudRun = 0, quietRun = 0, voiced = 0, speaking = false, room: Float = 0.004
         private let block = 480 // 30 ms
+        /// What was said, at the moment it has been quiet for a third of a second; and whether his voice came back after that.
+        private(set) var pause: [Float]?, goesOn = false
 
         mutating func clear() { before = []; sound = []; rest = []; loudRun = 0; quietRun = 0; voiced = 0; speaking = false }
 
@@ -317,6 +367,7 @@ final class CallModel: ObservableObject {
         }
 
         mutating func add(_ samples: [Float]) -> [Float]? {
+            pause = nil; goesOn = false
             rest += samples
             while rest.count >= block {
                 let b = Array(rest.prefix(block)); rest.removeFirst(block)
@@ -329,7 +380,7 @@ final class CallModel: ObservableObject {
                 let loud = power > max(0.009, room * 2.4)
                 if speaking {
                     sound += b
-                    if loud { voiced += 1; quietRun = 0 } else { quietRun += 1 }
+                    if loud { voiced += 1; if quietRun >= 11 { goesOn = true }; quietRun = 0 } else { quietRun += 1; if quietRun == 11, voiced >= 8 { pause = sound } }
                     if quietRun >= (voiced < 40 ? 30 : 25) || sound.count > 16_000 * 25 { // 0.75 s without speech, a little more after only a word or two
                         let done = sound, enough = voiced >= 8
                         clear()

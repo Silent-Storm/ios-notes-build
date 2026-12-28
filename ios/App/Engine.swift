@@ -101,6 +101,20 @@ final class Engine: @unchecked Sendable {
         }
     }
 
+    /// One look at a picture. The eyes are read from their file for this look only.
+    func look(eyes: String, picture: (pixels: [UInt8], width: Int, height: Int), prompt: String, grammar: String?, limit: Int32) async -> (status: room_status, text: String) {
+        await withCheckedContinuation { (done: CheckedContinuation<(status: room_status, text: String), Never>) in
+            queue.async {
+                guard let handle = self.handle else { done.resume(returning: (ROOM_ERROR, "")); return }
+                var text = ""
+                let box = Unmanaged.passRetained(PieceBox { text += $0 })
+                let status = room_look(handle, eyes, picture.pixels, Int32(picture.width), Int32(picture.height), prompt, grammar, limit, Self.forward, box.toOpaque())
+                box.release()
+                done.resume(returning: (status, text))
+            }
+        }
+    }
+
     private static let forward: room_piece_cb = { piece, user in
         guard let piece, let user else { return }
         Unmanaged<PieceBox>.fromOpaque(user).takeUnretainedValue().send(String(cString: piece))

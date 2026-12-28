@@ -6,7 +6,10 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Notices()
     private let center = UNUserNotificationCenter.current()
 
-    func start() { center.delegate = self }
+    /// What she wrote stays off the locked screen when he wants it that way.
+    static var quiet: Bool { UserDefaults.standard.bool(forKey: "notice.quiet") }
+
+    func start() { center.delegate = self; Ring.prepare() }
 
     func askOnce() {
         center.getNotificationSettings { settings in
@@ -25,8 +28,8 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
         guard seconds > 0.5 else { return }
         let content = UNMutableNotificationContent()
         content.title = Persona.name
-        content.body = text
-        content.sound = .default
+        content.body = call ? text : Self.quiet ? "رسالة جديدة" : text
+        content.sound = call ? UNNotificationSound(named: UNNotificationSoundName(Ring.file)) : .default
         if call { content.userInfo = ["call": id] }
         content.threadIdentifier = "room"
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)

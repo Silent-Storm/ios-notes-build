@@ -21,24 +21,27 @@ final class Painter: @unchecked Sendable {
                     }
                     let first = try self.run(prompt, ref, 512, 640, seed, onProgress)
                     if hand { done.resume(returning: first); return } // the palm has its own check
-                    done.resume(returning: try self.mend(first, seed))
+                    done.resume(returning: try self.mend(first, seed, onProgress))
                 } catch { done.resume(throwing: error) }
             }
         }
     }
 
     /// In a whole picture a hand has very few pixels, and that is where fingers go wrong. Alone and large it comes out right.
-    private func mend(_ image: UIImage, _ seed: Int) throws -> UIImage? {
+    private func mend(_ image: UIImage, _ seed: Int, _ onProgress: @escaping (String, Int, Int) -> Void) throws -> UIImage? {
         guard var whole = image.cgImage else { return nil }
         let hands = Hands.find(whole)
         guard hands.count <= 2 else { return nil } // one person has two
         for box in hands where Hands.lacksFinger(whole, near: box) { return nil } // large redrawing keeps the count, so the picture itself is drawn anew
-        for (i, box) in hands.enumerated() {
+        // A hand that is already large and reads well is left as it is; drawing it again only costs him time.
+        let poor = hands.filter { !Hands.clear(whole, near: $0) }
+        for (i, box) in poor.enumerated() {
+            onProgress("hands", i + 1, poor.count)
             let side = min(max(box.width, box.height, 48) * 1.9, CGFloat(min(whole.width, whole.height)))
             let place = CGRect(x: min(max(box.midX - side / 2, 0), CGFloat(whole.width) - side).rounded(), y: min(max(box.midY - side / 2, 0), CGFloat(whole.height) - side).rounded(), width: side.rounded(.down), height: side.rounded(.down))
             guard let part = whole.cropping(to: place), let large = Self.scaled(part, 512, 512) else { continue }
             let old = Self.pixels(large)
-            let new = try run("The same photo, unchanged framing, pose, clothes, colors and light. The hand is anatomically correct: exactly four fingers and one thumb, natural proportions, clean separate fingers. Sharp realistic photo", old, 512, 512, seed + i + 1) { _, _, _ in }
+            let new = try run("The same photo, unchanged framing, pose, clothes, colors and light. The hand is anatomically correct: exactly four fingers and one thumb, natural proportions, clean separate fingers. Sharp realistic photo", old, 512, 512, seed + i + 1, steps: 2) { _, _, _ in }
             guard let drawn = new.cgImage else { continue }
             let blended = Hands.blend(old: old.pixels, new: Self.pixels(drawn).pixels, size: 512)
             guard let patch = blended.withUnsafeBufferPointer({ Self.image($0.baseAddress!, 512, 512) })?.cgImage else { continue }
@@ -60,7 +63,7 @@ final class Painter: @unchecked Sendable {
 
     func cancel() { room_paint_cancel() }
 
-    private func run(_ prompt: String, _ ref: (pixels: [UInt8], width: Int, height: Int)?, _ width: Int, _ height: Int, _ seed: Int, _ onProgress: @escaping (String, Int, Int) -> Void) throws -> UIImage {
+    private func run(_ prompt: String, _ ref: (pixels: [UInt8], width: Int, height: Int)?, _ width: Int, _ height: Int, _ seed: Int, steps: Int = 4, _ onProgress: @escaping (String, Int, Int) -> Void) throws -> UIImage {
         let files = PartsStore.files
         let paths = ["draw", "read", "vae"].map { key in files.first { $0.key == key }!.url.path }
         var why = [CChar](repeating: 0, count: 256)
@@ -69,7 +72,7 @@ final class Painter: @unchecked Sendable {
         let raw: UnsafeMutablePointer<UInt8>? = paths[0].withCString { a in paths[1].withCString { b in paths[2].withCString { c in prompt.withCString { p in
             (ref?.pixels ?? []).withUnsafeBufferPointer { r -> UnsafeMutablePointer<UInt8>? in
                 var job = room_paint_job(model: a, text_model: b, vae: c, prompt: p, ref: ref == nil ? nil : r.baseAddress, ref_width: Int32(ref?.width ?? 0), ref_height: Int32(ref?.height ?? 0),
-                                          width: Int32(width), height: Int32(height), steps: 4, seed: Int64(seed))
+                                          width: Int32(width), height: Int32(height), steps: Int32(steps), seed: Int64(seed))
                 return room_paint(&job, { stage, n, total, user in
                     guard let user, let stage else { return }
                     Unmanaged<Progress>.fromOpaque(user).takeUnretainedValue().send(String(cString: stage), Int(n), Int(total))
@@ -134,6 +137,19 @@ enum Hands {
         let place = CGRect(x: box.midX - side / 2, y: box.midY - side / 2, width: side, height: side).intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
         guard let part = image.cropping(to: place) else { return true }
         return !look(part).isEmpty
+    }
+
+    /// From the wrist to the middle knuckle at least 45 points, with nearly every joint seen: drawn well the first time.
+    static func clear(_ image: CGImage, near box: CGRect) -> Bool {
+        let side = max(box.width, box.height) * 2.2
+        let place = CGRect(x: box.midX - side / 2, y: box.midY - side / 2, width: side, height: side).intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard let part = image.cropping(to: place) else { return false }
+        let request = VNDetectHumanHandPoseRequest()
+        request.maximumHandCount = 2
+        try? VNImageRequestHandler(cgImage: part).perform([request])
+        guard let found = request.results, found.count == 1, let p = try? found[0].recognizedPoints(.all), let a = p[.wrist], let b = p[.middleMCP], a.confidence > 0.5, b.confidence > 0.5 else { return false }
+        let far = hypot((a.location.x - b.location.x) * CGFloat(part.width), (a.location.y - b.location.y) * CGFloat(part.height))
+        return far >= 45 && p.values.filter { $0.confidence > 0.5 }.count >= 19
     }
 
     /// An open hand with three clear, stretched fingers and a fourth the finder has to guess at.

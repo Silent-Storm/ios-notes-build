@@ -39,23 +39,25 @@ int main(int argc, char ** argv) {
             if (want == "photo") { auto t = call({{"do", "photo"}, {"text", his}}); if (t.contains("prompt")) { string raw = ask(t, 0.6f, 260); auto r = call({{"do", "photo_ready"}, {"text", his}, {"output", raw}}); printf("PLAN %s\n     => %s\n", raw.c_str(), r.dump().c_str()); } }
             if (want == "search") { auto t = call({{"do", "search"}, {"text", his}}); if (t.contains("prompt")) { string raw = ask(t, 0.4f, 60); printf("NET  %s => %s\n", raw.c_str(), call({{"do", "search_done"}, {"text", his}, {"output", raw}}).dump().c_str()); } }
             auto s0 = std::chrono::steady_clock::now(); auto th = call({{"do", "think"}});
-            if (th["none"] == false) { string raw = ask(th, 0.4f, 140); think_ms += ms_since(s0); ++thought; call({{"do", "think_done"}, {"text", th["text"]}, {"output", raw}}); for (auto & ch : raw) if (ch == '\n') ch = '|'; printf("  (  %s\n", raw.c_str()); }
+            if (th["none"] == false) { string raw = ask(th, 0.1f, 8); think_ms += ms_since(s0); ++thought; call({{"do", "think_done"}, {"text", th["text"]}, {"output", raw}}); for (auto & ch : raw) if (ch == '\n') ch = '|'; printf("  (  %s\n", raw.c_str()); }
             auto n = call({{"do", "prepare"}}); if (n["waiting"] != true) continue;
             std::vector<string> u, r; for (auto & x : n["turns"]) { u.push_back(x["user"]); r.push_back(x["reply"]); } std::vector<const char *> up, rp; for (size_t i = 0; i < u.size(); ++i) { up.push_back(u[i].c_str()); rp.push_back(r[i].c_str()); }
             std::vector<string> su, sr; for (auto & x : n["samples"]) { su.push_back(x[0]); sr.push_back(x[1]); } std::vector<const char *> sup, srp; for (size_t i = 0; i < su.size(); ++i) { sup.push_back(su[i].c_str()); srp.push_back(sr[i].c_str()); }
-            json shape; string again, raw; room_stats st{};
-            for (int round = 0; round < 3; ++round) {
+            json shape, drafts = json::array(); room_stats st{};
+            for (int round = 0; round < 5; ++round) {
+                string raw;
                 room_set_system(e, n["system"].get<string>().c_str()); room_set_samples(e, sup.data(), srp.data(), (int) sup.size()); room_set_history(e, up.data(), rp.data(), (int) up.size());
-                raw.clear(); auto s = std::chrono::steady_clock::now(); room_reply_as(e, (n["text"].get<string>() + again).c_str(), n["plain"].get<string>().c_str(), [](const char * p, void * x) { *(string *) x += p; }, &raw, &st); all_ms += ms_since(s); first_ms += st.first_token_ms; ++answers; reread += st.prompt_tokens;
-                shape = call({{"do", "shape"}, {"text", raw}, {"last", round == 2}});
-                string w = shape["wrong"]; if (shape["evades"] == true) w = "evades"; if (w.empty()) break;
-                ++wrong; string one = raw; for (auto & ch : one) if (ch == '\n') ch = '|'; printf("  x  %s: %s\n", w.c_str(), one.c_str()); if (round == 1) ++twice; again = "\n\n(" + shape.value("better", string("ردّي على شعوره نفسه.")) + ")";
+                auto s = std::chrono::steady_clock::now(); room_reply_as(e, n["text"].get<string>().c_str(), n["plain"].get<string>().c_str(), [](const char * p, void * x) { *(string *) x += p; }, &raw, &st); all_ms += ms_since(s); first_ms += st.first_token_ms; ++answers; reread += st.prompt_tokens;
+                drafts.push_back(raw); if (round < 2) continue;
+                shape = call({{"do", "choose"}, {"texts", drafts}, {"last", round == 4}});
+                if (shape["more"] != true) break; ++twice;
             }
+            for (size_t i = 0; i < drafts.size(); ++i) { string one = drafts[i]; for (auto & ch : one) if (ch == '\n') ch = '|'; printf("     %5.1f  %s\n", i < shape["scores"].size() ? shape["scores"][i].get<double>() : 0.0, one.c_str()); }
+            if (shape["own"] != true) { ++wrong; printf("     (her own words)\n"); }
             json parts = json::array(); for (auto & p : shape["parts"]) { printf("SHE  %s\n", p.get<string>().c_str()); parts.push_back({{"text", p}, {"at", T + 2}}); }
             T += 3; call({{"do", "said"}, {"parts", parts}}); T += 40;
         }
-        auto ht = call({{"do", "heart"}}); if (ht["none"] == false) { string raw = ask(ht, 0.4f, 160); call({{"do", "heart_done"}, {"upto", ht["upto"]}, {"output", raw}}); for (auto & ch : raw) if (ch == '\n') ch = '|'; printf("HEART %s\n", raw.c_str()); }
         room_mind_close(m);
     }
-    printf("\nTALK RESULT answers %d, sent back %d, twice %d, thought %d (%.0f ms each), first word %.0f ms, whole %.0f ms, read %d tokens each\n", answers, wrong, twice, thought, think_ms / std::max(thought, 1), first_ms / answers, all_ms / answers, reread / answers);
+    printf("\nTALK RESULT drafts %d, own words %d, more drafts %d, thought %d (%.0f ms each), first word %.0f ms, whole %.0f ms, read %d tokens each\n", answers, wrong, twice, thought, think_ms / std::max(thought, 1), first_ms / answers, all_ms / answers, reread / answers);
 }

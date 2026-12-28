@@ -29,8 +29,10 @@ final class Awake {
         } catch { player = nil; return }
         work = Task { [weak self] in
             await ChatModel.shared.rest() // the graphics memory is given back; writing here uses the ordinary chip
+            var first = true
             while let self, !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(Double.random(in: 200...540))) } catch { return }
+                do { try await Task.sleep(for: .seconds(first ? 5 : 240)) } catch { return } // whether she writes then depends on what is on her mind, not on the minute
+                first = false
                 guard self.allowed else { self.stop(); return }
                 await ChatModel.shared.moment(self.quiet, file)
             }
@@ -66,7 +68,19 @@ final class Lock: ObservableObject {
 
     static var wanted: Bool { UserDefaults.standard.object(forKey: "lock") as? Bool ?? true }
 
-    func close() { if Self.wanted { closed = true } }
+    /// Minutes away from the app before it locks again. 0 locks at once.
+    static var patience: Int { UserDefaults.standard.integer(forKey: "lock.minutes") }
+    private var left: Date?
+
+    func close() {
+        guard Self.wanted else { return }
+        if Self.patience == 0 { closed = true } else { left = Date() }
+    }
+
+    func back() {
+        if let left, Self.wanted, Date().timeIntervalSince(left) > Double(Self.patience) * 60 { closed = true }
+        left = nil
+    }
 
     func open() async {
         guard closed, !asking else { return }

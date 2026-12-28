@@ -43,6 +43,43 @@ enum SelfTest {
             let found = try? await Finder.find(kind: kind, query: query, seed: 3)
             check("internet \(kind)", found != nil, "\(found?.title ?? "") \(found?.link ?? "")")
         }
+        for q in ["northern lights over mountains", "cute kitten"] {
+            let a = try? await Finder.find(kind: "picture", query: q, seed: 0), b = try? await Finder.find(kind: "picture", query: q, seed: 1)
+            var loaded = false
+            if let u = a?.image, let d = await Finder.load(u) { loaded = UIImage(data: d) != nil }
+            check("another picture", a != nil && b != nil && a?.image != b?.image && loaded, "\(a?.source ?? "-") / \(b?.source ?? "-")")
+        }
+        if let song = try? await Finder.find(kind: "song", query: "فيروز", seed: 0) {
+            var heard = false
+            if let u = song.preview, let d = await Finder.load(u) { let n = Media.newName("song", "m4a"); try? d.write(to: Media.url(n)); heard = Media.outline(n).count > 20; try? FileManager.default.removeItem(at: Media.url(n)) }
+            check("song preview", heard, song.link)
+        } else { check("song preview", false) }
+        // Her ring, and his recording as the ears want it.
+        check("ring", Ring.incoming(seconds: 2.8).contains { abs($0) > 0.1 } && (try? AVAudioPlayer(data: Ring.wav(Ring.incoming(seconds: 2.8))))?.duration ?? 0 > 2.5)
+        do {
+            let tone = (0..<48_000).map { Float(sin(Double($0) * 0.06)) * 0.4 }, name = try Media.save(sound: tone), back = Recorder.sound(name)
+            check("his recording", abs(back.count - 32_000) < 1_600 && Media.outline(name).count == 34, "\(back.count)")
+            try? FileManager.default.removeItem(at: Media.url(name))
+        } catch { check("his recording", false, error.localizedDescription) }
+        // Pictures from before move in, one by one, and nothing is lost on the way.
+        do {
+            let old = URL.temporaryDirectory.appending(path: "old-\(UUID().uuidString)", directoryHint: .isDirectory), new = URL.temporaryDirectory.appending(path: "new-\(UUID().uuidString)", directoryHint: .isDirectory)
+            for f in [old, new] { try FileManager.default.createDirectory(at: f, withIntermediateDirectories: true) }
+            for n in ["a.jpg", "b.m4a"] { try Data(n.utf8).write(to: old.appending(path: n)) }
+            Media.moveIn(from: old, to: new)
+            check("moving in", FileManager.default.fileExists(atPath: new.appending(path: "a.jpg").path) && FileManager.default.fileExists(atPath: new.appending(path: "b.m4a").path) && !FileManager.default.fileExists(atPath: old.path))
+        } catch { check("moving in", false) }
+        // The early listen: a pause gives his words at once, and talking on takes them back.
+        do {
+            var cutter = CallModel.Cutter(), early = false, back = false
+            func voice(_ n: Int) -> [Float] { (0..<n).map { _ in Float.random(in: -0.3...0.3) } }
+            _ = cutter.add([Float](repeating: 0.001, count: 16_000))
+            for _ in 0..<8 { _ = cutter.add(voice(1600)) }
+            for _ in 0..<12 { _ = cutter.add([Float](repeating: 0.001, count: 480)); if cutter.pause != nil { early = true } }
+            for _ in 0..<4 { _ = cutter.add(voice(480)); if cutter.goesOn { back = true } }
+            check("early listen", early && back)
+        }
+        if let made = try? ChatModel.shared.exportBackup(password: "123456") { check("backup", (try? Backup.open(made, password: "123456")) != nil && (try? Backup.open(made, password: "654321")) == nil) } else { check("backup", false) }
         check("ears words", Ears.real("ترجمة نانسي قنقر").isEmpty && Ears.real(" كيفك اليوم؟") == "كيفك اليوم؟")
         check("mind", (try? Mind.shared.call("settings")) != nil)
         print("SELFTEST DONE \(bad) failed")

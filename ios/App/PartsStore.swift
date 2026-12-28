@@ -23,7 +23,8 @@ final class PartsStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
         File(key: "ears", group: "calls", name: "ears.bin", source: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", size: 574_000_000),
         File(key: "draw", group: "photos", name: "draw.gguf", source: "https://huggingface.co/unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf", size: 2_580_000_000),
         File(key: "read", group: "photos", name: "read.gguf", source: "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", size: 2_500_000_000),
-        File(key: "vae", group: "photos", name: "vae.safetensors", source: "https://huggingface.co/Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors", size: 336_000_000)]
+        File(key: "vae", group: "photos", name: "vae.safetensors", source: "https://huggingface.co/Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors", size: 336_000_000),
+        File(key: "eyes", group: "eyes", name: "eyes.gguf", source: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf", size: 986_000_000)]
 
     @Published private(set) var states: [String: State] = [:]
     @Published var problem: String?
@@ -53,7 +54,7 @@ final class PartsStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
     func size(_ group: String) -> Int64 { Self.files.filter { $0.group == group }.map(\.size).reduce(0, +) }
 
     func refresh() {
-        for group in ["calls", "photos"] {
+        for group in ["calls", "photos", "eyes"] {
             let list = Self.files.filter { $0.group == group }
             if list.allSatisfy(\.ready) { states[group] = .ready; continue }
             guard list.contains(where: { received[$0.key] != nil }) else { states[group] = .missing; continue }

@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -40,7 +41,7 @@ struct RootView: View {
         .alert("تحديث \(Persona.name)", isPresented: Binding(get: { done != nil }, set: { if !$0 { done = nil } })) { Button("تمام") {} } message: { Text(done ?? "") }
         .onChange(of: scene) { _, now in
             if now == .background { call.hold(); Speaker.shared.stop(); chat.wentAway(); lock.close() }
-            if now == .active { chat.becameActive(); call.resume(); Task { await lock.open() } }
+            if now == .active { lock.back(); chat.becameActive(); call.resume(); Task { await lock.open() } }
         }
         .overlay { if lock.closed || (scene != .active && Lock.wanted && call.state == .none) { LockView() } }
         .task { await lock.open() }
@@ -94,30 +95,52 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var page: Page?
     @FocusState private var writing: Bool
+    @State private var atEnd = true
+    @State private var picture: UIImage?
+    @State private var chosen: PhotosPickerItem?
+    @State private var choosing = false
+    @State private var camera = false
+    @State private var slide: CGFloat = 0
+    @State private var held = false
+    @ObservedObject private var recorder = Recorder.shared
+    @AppStorage("wall") private var wall = 0
 
-    private enum Page: String, Identifiable { case memories, settings; var id: String { rawValue } }
+    private enum Page: String, Identifiable { case memories, settings, her; var id: String { rawValue } }
 
     var body: some View {
         VStack(spacing: 0) {
             if chat.showHelp { HelpCard { chat.showHelp = false } }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 2) {
                         if chat.messages.isEmpty { hint }
                         ForEach(Array(chat.messages.enumerated()), id: \.element.id) { i, message in
                             if i == 0 || !Calendar.current.isDate(message.time, inSameDayAs: chat.messages[i - 1].time) {
                                 Text(message.time, format: .dateTime.weekday(.wide).day().month())
                                     .font(.caption).foregroundStyle(.secondary).padding(.top, 10)
                             }
-                            Bubble(message: message, quoted: chat.quoted(message.replyTo)) { id in
+                            Bubble(message: message, quoted: chat.quoted(message.replyTo), last: endsGroup(i)) { id in
                                 withAnimation { proxy.scrollTo(id, anchor: .center) }
                             }
-                                .padding(.top, i > 0 && chat.messages[i - 1].mine != message.mine ? 6 : 0)
+                                .padding(.top, i > 0 && endsGroup(i - 1) ? 8 : 0)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                            if message.mine, message.seen, message.id == chat.messages.last(where: { $0.mine })?.id, chat.messages.last?.mine == true {
+                                Text("شافتها").font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 6)
+                            }
                         }
                         if chat.typing { TypingBubble().transition(.opacity) }
-                        Color.clear.frame(height: 1).id("end")
+                        Color.clear.frame(height: 1).id("end").onAppear { atEnd = true }.onDisappear { atEnd = false }
                     }
-                    .padding()
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .animation(.spring(duration: 0.28), value: chat.messages.last?.id)
+                }
+                .background(Wall(number: wall))
+                .overlay(alignment: .bottomLeading) {
+                    if !atEnd {
+                        Button { withAnimation { proxy.scrollTo("end", anchor: .bottom) } } label: {
+                            Image(systemName: "chevron.down").font(.body.bold()).frame(width: 40, height: 40).background(.regularMaterial, in: Circle())
+                        }.padding(12).transition(.opacity).accessibilityLabel("آخر الرسائل")
+                    }
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom)
@@ -138,14 +161,36 @@ struct ChatView: View {
             }
             Divider()
             if let m = chat.editing ?? chat.replying { attached(m) }
+            if let picture {
+                HStack {
+                    Image(uiImage: picture).resizable().scaledToFill().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 10))
+                    Text((PartsStore.shared.states["eyes"] ?? .missing) == .ready ? "رح تشوفها وتقرأ اللي عليها" : "عشان تشوف الصورة نزّل ملف العيون من الإعدادات").font(.footnote).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { self.picture = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.accessibilityLabel("شيل الصورة")
+                }.padding(.horizontal, 14).padding(.top, 8)
+            }
             input
         }
+        .photosPicker(isPresented: $choosing, selection: $chosen, matching: .images)
+        .onChange(of: chosen) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) { picture = image } else { chat.problem = "ما قدرت أفتح الصورة." }
+                chosen = nil
+            }
+        }
+        .fullScreenCover(isPresented: $camera) { Camera { picture = $0 }.ignoresSafeArea() }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(Persona.name).font(.headline)
-                    if let status { Text(status).font(.caption2).foregroundStyle(chat.typing || chat.drawing != nil ? Color.accentColor : .secondary) }
-                }
+                Button { page = .her } label: {
+                    HStack(spacing: 8) {
+                        HerFace().frame(width: 32, height: 32).clipShape(Circle())
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(Persona.name).font(.headline).foregroundStyle(Color.primary)
+                            if let status { Text(status).font(.caption2).foregroundStyle(chat.typing || chat.drawing != nil ? Color.accentColor : .secondary) }
+                        }
+                    }
+                }.buttonStyle(.plain).accessibilityLabel("\(Persona.name)، صورها ولحظاتكم")
             }
             ToolbarItem(placement: .topBarLeading) {
                 Button { page = .memories } label: { Image(systemName: chat.waitingMemories > 0 ? "brain.head.profile.fill" : "brain.head.profile") }
@@ -165,14 +210,23 @@ struct ChatView: View {
             switch page {
             case .memories: MemoriesView()
             case .settings: SettingsView()
+            case .her: HerView()
             }
         }
     }
 
     private var status: String? {
         if let drawing = chat.drawing { return drawing }
-        if chat.typing { return "تكتب…" }
-        return chat.phase == .opening || chat.phase == .closed ? "عم تصحى…" : nil
+        if chat.typing { return "بتكتب…" }
+        if chat.hearing { return "بتسمع تسجيلك…" }
+        return chat.phase == .ready ? "متصلة" : nil
+    }
+
+    /// Messages of one side within three minutes stand together, and only the last of them tells the time.
+    private func endsGroup(_ i: Int) -> Bool {
+        guard i + 1 < chat.messages.count else { return true }
+        let a = chat.messages[i], b = chat.messages[i + 1]
+        return a.mine != b.mine || b.at - a.at > 180 || a.media == "call" || b.media == "call"
     }
 
     private var hint: some View {
@@ -197,20 +251,160 @@ struct ChatView: View {
         .padding(.horizontal, 14).padding(.top, 8)
     }
 
+    private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && picture == nil }
+
     private var input: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("رسالة", text: $draft, axis: .vertical)
-                .lineLimit(1...5).focused($writing)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
-            Button {
-                chat.send(draft)
-                draft = ""
-            } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
-                .accessibilityLabel("إرسال")
-                .disabled(chat.testing || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        HStack(alignment: .bottom, spacing: 8) {
+            if recorder.began == nil {
+                Menu {
+                    Button { choosing = true } label: { Label("صورة من الألبوم", systemImage: "photo.on.rectangle") }
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) { Button { camera = true } label: { Label("الكاميرا", systemImage: "camera") } }
+                } label: { Image(systemName: "plus.circle.fill").font(.system(size: 30)).foregroundStyle(.secondary) }
+                    .accessibilityLabel("ابعت صورة").padding(.bottom, 2)
+                TextField("رسالة", text: $draft, axis: .vertical)
+                    .lineLimit(1...5).focused($writing)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
+            } else { recording }
+            if empty { microphone } else {
+                Button {
+                    if let p = picture { chat.send(picture: p, words: draft); picture = nil } else { chat.send(draft) }
+                    draft = ""
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
+                    .accessibilityLabel("إرسال")
+                    .disabled(chat.testing)
+            }
         }
-        .padding(12)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    /// Held down it records; let go it sends; pulled away it throws the recording out.
+    private var microphone: some View {
+        Image(systemName: "mic.circle.fill").font(.system(size: recorder.began == nil ? 34 : 34 + 14 * CGFloat(recorder.level)))
+            .foregroundStyle(recorder.began == nil ? Color.accentColor : abs(slide) > 90 ? Color.secondary : Color.red)
+            .frame(width: 44, height: 44)
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                slide = v.translation.width
+                if recorder.began == nil, !held { held = true; Task { let ok = await recorder.start(); if ok, !held { _ = recorder.stop(keep: false) } } }
+            }.onEnded { v in
+                held = false
+                if let r = recorder.stop(keep: abs(v.translation.width) < 90) { Task { await chat.send(voice: r.file, seconds: r.seconds) } }
+                slide = 0
+            })
+            .accessibilityLabel("تسجيل صوتي، اضغط مطوّلًا")
+            .disabled(chat.hearing || chat.testing)
+    }
+
+    private var recording: some View {
+        HStack(spacing: 8) {
+            Circle().fill(.red).frame(width: 9, height: 9)
+            if let since = recorder.began { Text(since, style: .timer).font(.body.monospacedDigit()) }
+            Spacer()
+            Text(abs(slide) > 90 ? "اترك عشان تلغي" : "اسحب عشان تلغي").font(.footnote).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+}
+
+/// The iPhone's own camera.
+struct Camera: UIViewControllerRepresentable {
+    @Environment(\.dismiss) private var dismiss
+    let done: (UIImage) -> Void
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let c = UIImagePickerController()
+        c.sourceType = .camera
+        c.delegate = context.coordinator
+        return c
+    }
+    func updateUIViewController(_ c: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -> Hand { Hand(self) }
+    final class Hand: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: Camera
+        init(_ p: Camera) { parent = p }
+        func imagePickerController(_ c: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let image = info[.originalImage] as? UIImage { parent.done(image) }
+            parent.dismiss()
+        }
+        func imagePickerControllerDidCancel(_ c: UIImagePickerController) { parent.dismiss() }
+    }
+}
+
+/// What lies behind the messages.
+struct Wall: View {
+    let number: Int
+    static let names = ["بدون", "ليل", "رمل", "زهري هادي", "بحر"]
+    private static let colors: [[Color]] = [[], [Color(red: 0.16, green: 0.17, blue: 0.32), Color(red: 0.35, green: 0.22, blue: 0.42)], [Color(red: 0.93, green: 0.86, blue: 0.75), Color(red: 0.80, green: 0.68, blue: 0.55)],
+                                            [Color(red: 0.97, green: 0.82, blue: 0.85), Color(red: 0.86, green: 0.70, blue: 0.80)], [Color(red: 0.62, green: 0.82, blue: 0.87), Color(red: 0.36, green: 0.58, blue: 0.72)]]
+    var body: some View {
+        if number > 0, number < Self.colors.count { LinearGradient(colors: Self.colors[number], startPoint: .top, endPoint: .bottom).opacity(0.45).ignoresSafeArea() } else { Color.clear }
+    }
+}
+
+struct HerFace: View {
+    private static let image = Persona.face.flatMap { UIImage(contentsOfFile: $0.path) }?.preparingThumbnail(of: CGSize(width: 400, height: 400))
+    var body: some View {
+        if let image = Self.image { Image(uiImage: image).resizable().scaledToFill() } else { Circle().fill(.quaternary) }
+    }
+}
+
+/// Her page: her picture, the album, what the two of them have kept.
+struct HerView: View {
+    @EnvironmentObject private var chat: ChatModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var all: JSON = [:]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    VStack(spacing: 10) {
+                        HerFace().frame(width: 128, height: 128).clipShape(Circle())
+                        Text(Persona.name).font(.title2.bold())
+                        if let days = all["days"] as? Int, days > 0 { Text("حكيتوا سوا بـ \(days) \(days < 11 && days > 2 ? "أيام" : "يوم")، و\(all["messages"] as? Int ?? 0) رسالة").font(.footnote).foregroundStyle(.secondary) }
+                    }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                }
+                Section {
+                    NavigationLink { MomentsView(all: all) } label: { Label("لحظاتنا", systemImage: "heart") }
+                    if chat.photos { NavigationLink { AlbumView() } label: { Label("ألبومها (\(chat.albumReady) جاهزة)", systemImage: "camera") } }
+                    NavigationLink { GalleryView() } label: { Label("الصور والتسجيلات", systemImage: "photo.on.rectangle") }
+                    NavigationLink { SearchView() } label: { Label("ابحث بالمحادثة", systemImage: "magnifyingglass") }
+                }
+            }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { dismiss() } } }
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .onAppear { all = chat.moments() }
+    }
+}
+
+struct MomentsView: View {
+    @EnvironmentObject private var chat: ChatModel
+    let all: JSON
+    @State private var gone: Set<Int> = []
+
+    var body: some View {
+        let kept = (all["moments"] as? [JSON] ?? []).filter { !gone.contains($0["id"] as? Int ?? 0) }, loved = all["loved"] as? [JSON] ?? []
+        List {
+            if !kept.isEmpty {
+                Section("إشي صار بينكم") {
+                    ForEach(kept.indices, id: \.self) { i in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(kept[i]["text"] as? String ?? "")
+                            if let at = kept[i]["created"] as? Int { Text(Date(timeIntervalSince1970: Double(at)), format: .dateTime.day().month().year()).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        .swipeActions { Button("حذف", role: .destructive) { if let id = kept[i]["id"] as? Int { gone.insert(id); chat.change("delete_memory", ["id": id]) } } }
+                    }
+                }
+            }
+            if !loved.isEmpty {
+                Section("رسائل عليها ❤️") {
+                    ForEach(loved.indices, id: \.self) { i in LabeledContent(loved[i]["mine"] as? Int == 1 ? "أنا" : Persona.name) { Text(loved[i]["text"] as? String ?? "").multilineTextAlignment(.leading) } }
+                }
+            }
+        }
+        .overlay { if kept.isEmpty, loved.isEmpty { ContentUnavailableView("لسا بأولها", systemImage: "heart", description: Text("اللحظات الحلوة بينكم بتنحفظ هون لحالها، وكل رسالة بتحط عليها ❤️.")) } }
+        .navigationTitle("لحظاتنا").navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -274,6 +468,7 @@ struct Bubble: View {
     @EnvironmentObject private var chat: ChatModel
     let message: Message
     let quoted: Message?
+    let last: Bool
     let jump: (Int) -> Void
     @State private var pull: CGFloat = 0
     @State private var open: Sheet? = nil
@@ -315,14 +510,21 @@ struct Bubble: View {
                 }.buttonStyle(.plain).accessibilityLabel("رد على: \(quoted.short)")
             }
             content
-            HStack(spacing: 4) {
-                if message.edited { Text("معدّلة") }
-                Text(message.time, format: .dateTime.hour().minute())
-            }.font(.caption2).opacity(0.65)
+            if last || message.edited {
+                HStack(spacing: 4) {
+                    if message.edited { Text("معدّلة") }
+                    Text(message.time, format: .dateTime.hour().minute())
+                }.font(.caption2).opacity(0.65)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .foregroundStyle(message.mine ? Color.white : Color.primary)
         .background(message.mine ? Color.accentColor : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(alignment: message.mine ? .bottomTrailing : .bottomLeading) {
+            if let r = message.reaction { Text(r).font(.footnote).padding(4).background(.background, in: Circle()).offset(y: 12).transition(.scale) }
+        }
+        .padding(.bottom, message.reaction == nil ? 0 : 12)
+        .onTapGesture(count: 2) { if !message.mine { chat.react(message, "❤️") } }
         .contextMenu { menu }
         .offset(x: pull)
         .overlay(alignment: .leading) {
@@ -358,7 +560,8 @@ struct Bubble: View {
                     }
                 }
             }
-            if let more = message.extraLink.flatMap(URL.init(string:)) { Link("Apple Music", destination: more).font(.caption2) }
+            if let song = message.preview { VoiceNote(file: song, seconds: 30) }
+            if let more = message.extraLink.flatMap(URL.init(string:)) { Link(more.absoluteString.contains("google.") ? "شوف أكثر بجوجل" : more.absoluteString.contains("youtube.") ? "دوّر عليها بيوتيوب" : "Apple Music", destination: more).font(.caption2) }
         default:
             Text(message.text).textSelection(.disabled)
         }
@@ -370,7 +573,11 @@ struct Bubble: View {
 
     @ViewBuilder private var menu: some View {
         Button { chat.editing = nil; chat.replying = message } label: { Label("رد", systemImage: "arrowshape.turn.up.left") }
-        if message.mine { Button { chat.replying = nil; chat.editing = message } label: { Label("تعديل", systemImage: "pencil") } }
+        if !message.mine {
+            Button { chat.react(message, "❤️") } label: { Label(message.reaction == "❤️" ? "شيل القلب" : "حبيتها", systemImage: "heart") }
+            Button { chat.react(message, "👎") } label: { Label(message.reaction == "👎" ? "خلص، عادي" : "ما عجبني أسلوبها", systemImage: "hand.thumbsdown") }
+        }
+        if message.mine, message.media == nil { Button { chat.replying = nil; chat.editing = message } label: { Label("تعديل", systemImage: "pencil") } }
         if !message.text.isEmpty { Button { UIPasteboard.general.string = message.text } label: { Label("نسخ", systemImage: "doc.on.doc") } }
         if message.media == "voice" { Button { note = message.text } label: { Label("اقرأ الكلام", systemImage: "text.alignright") } }
         if let before = message.before { Button { note = before } label: { Label("قبل التعديل", systemImage: "clock.arrow.circlepath") } }
@@ -380,6 +587,7 @@ struct Bubble: View {
             }
             ShareLink(item: Media.url(file)) { Label("مشاركة أو حفظ بالملفات", systemImage: "square.and.arrow.up") }
         }
+        Button(role: .destructive) { chat.delete(message) } label: { Label("حذف", systemImage: "trash") }
     }
 }
 
@@ -402,15 +610,29 @@ struct VoiceNote: View {
     @ObservedObject private var speaker = Speaker.shared
     let file: String
     let seconds: Double
+    @State private var bars: [Float] = []
 
     var body: some View {
         let on = speaker.playing == file
         HStack(spacing: 10) {
             Button { speaker.toggle(file) } label: { Image(systemName: on ? "stop.circle.fill" : "play.circle.fill").font(.system(size: 32)) }
                 .accessibilityLabel(on ? "إيقاف" : "تشغيل الرسالة الصوتية")
-            ProgressView(value: on ? min(1, speaker.progress) : 0).frame(width: 110)
-            Text("\(Int(seconds.rounded())) ث").font(.caption.monospacedDigit()).opacity(0.7)
+            GeometryReader { box in
+                HStack(alignment: .center, spacing: 2) {
+                    ForEach(bars.indices, id: \.self) { i in
+                        Capsule().frame(height: max(3, CGFloat(bars[i]) * 26)).opacity(on && Double(i) / Double(max(bars.count, 1)) < speaker.progress ? 1 : 0.4)
+                    }
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 6).onChanged { v in speaker.jump(file, to: Double(v.location.x / max(box.size.width, 1))) })
+            }
+            .frame(width: 124, height: 30)
+            .environment(\.layoutDirection, .leftToRight)
+            if on { Button(speaker.fast ? "1.5×" : "1×") { speaker.fast.toggle() }.font(.caption.bold()).buttonStyle(.bordered).controlSize(.mini) }
+            else { Text("\(Int(seconds.rounded())) ث").font(.caption.monospacedDigit()).opacity(0.7) }
         }
+        .task(id: file) { let f = file; bars = await Task.detached { Media.outline(f) }.value }
     }
 }
 
@@ -551,7 +773,7 @@ struct MemoriesView: View {
                         }
                     } header: { Text("بتستنى موافقتك") } footer: { Text("أشياء خاصة، ما بتحفظها ولا بتستعملها إلا إذا وافقت.") }
                 }
-                ForEach(["شخصي", "تفضيل", "حدث", "موضوع"], id: \.self) { kind in
+                ForEach(["شخصي", "تفضيل", "حدث", "موضوع", "كلمة"], id: \.self) { kind in
                     let list = shown.filter { !$0.waiting && $0.kind == kind }
                     if !list.isEmpty {
                         Section(title(kind)) {
@@ -596,6 +818,7 @@ struct MemoriesView: View {
         case "شخصي": return "عنك"
         case "تفضيل": return "شو بتحب وشو بتكره"
         case "حدث": return "أشياء صارت"
+        case "كلمة": return "شو بتقصد لما تحكي"
         default: return "أشياء بدها تسألك عنها"
         }
     }
@@ -604,6 +827,7 @@ struct MemoriesView: View {
 struct PartRow: View {
     @EnvironmentObject private var parts: PartsStore
     let group: String
+    var what = "تنزيل الملفات"
     var body: some View {
         switch parts.states[group] ?? .missing {
         case .ready:
@@ -611,7 +835,7 @@ struct PartRow: View {
         case .downloading(let x):
             HStack { ProgressView(value: x); Text("\(Int(x * 100))%").font(.footnote.monospacedDigit()); Button("وقّف") { parts.stop(group) }.font(.footnote) }
         case .missing:
-            Button("تنزيل الملفات (\(Device.gigabytes(UInt64(parts.size(group)))))") { parts.download(group) }
+            Button("\(what) (\(Device.gigabytes(UInt64(parts.size(group)))))") { parts.download(group) }
         }
     }
 }
@@ -632,6 +856,10 @@ struct SettingsView: View {
     @State private var pickingUpdate = false
     @AppStorage("awake") private var awake = false
     @AppStorage("lock") private var locked = true
+    @AppStorage("lock.minutes") private var minutes = 0
+    @AppStorage("notice.quiet") private var quiet = false
+    @AppStorage("bigring") private var bigring = false
+    @AppStorage("wall") private var wall = 0
     @State private var updated: String?
 
     private enum Confirm: String, Identifiable { case chat, everything, model; var id: String { rawValue } }
@@ -641,48 +869,13 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("الغياب", selection: Binding(get: { chat.absence }, set: { chat.set("absence", $0) })) {
-                        Text("طبيعي").tag("natural"); Text("خفيف").tag("light"); Text("بدون").tag("off")
-                    }
-                    Picker("تبعتلك من حالها", selection: Binding(get: { chat.initiative }, set: { chat.set("initiative", $0) })) {
-                        Text("أكثر").tag("more"); Text("شوي").tag("some"); Text("لا").tag("off")
-                    }
-                } header: { Text("طريقة المراسلة") } footer: {
-                    Text("طبيعي: مرات بتتأخر لحد 10 دقايق. خفيف: لحد دقيقة. وإذا كنت متضايق بترد فورًا بكل الأحوال.")
-                }
-                if !notices {
-                    Section {
-                        Button("اسمح بالإشعارات من إعدادات الآيفون") {
-                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
-                        }
-                    } footer: { Text("بدونها ما بتوصلك رسائلها والتطبيق مسكّر.") }
-                }
-                Section {
-                    NavigationLink("ابحث بالمحادثة") { SearchView() }
-                    NavigationLink("الصور والتسجيلات") { GalleryView() }
-                }
-                Section {
-                    toggle("رسائل صوتية", chat.voiceNotes, "voice")
+                    toggle("رسائل صوتية منها", chat.voiceNotes, "voice")
                     toggle("صور إلها", chat.photos, "photos")
-                    if chat.photos { PartRow(group: "photos") }
-                    if chat.photos { NavigationLink("ألبومها (\(chat.albumReady) جاهزة)") { AlbumView() } }
+                    if chat.photos { PartRow(group: "photos", what: "نزّل ملفات صورها") }
                     toggle("مكالمات", chat.calls, "calls")
-                    if chat.calls { PartRow(group: "calls") }
-                } header: { Text("الصور والمكالمات") } footer: { Text(parts.problem ?? "بتنزل مرة وحدة، الأفضل Wi‑Fi. الصورة بتنرسم على تلفونك وبتاخذ وقت، وبهالوقت ما بتقدر ترد عليك.") }
-                Section {
+                    PartRow(group: "calls", what: "نزّل السمع: للمكالمات ولتسجيلاتك")
+                    PartRow(group: "eyes", what: "نزّل العيون: بتشوف صورك وبتقرأ اللي عليها")
                     toggle("تدوّر على الإنترنت", chat.internet, "internet")
-                } footer: { Text("لأغاني وصور ومعلومات بتشاركك إياها. بتطلع كلمات البحث بس، لمواقع Apple Music وويكيميديا. محادثاتكم وذكرياتها ما بتطلع.") }
-                Section {
-                    Toggle("خلّيها صاحية بالخلفية", isOn: $awake)
-                    Toggle("قفل بالوجه", isOn: $locked)
-                } footer: { Text("صاحية: بتكتبلك وإنت برا التطبيق بدون ما تفتحه. بتاخذ بطارية، وبتوقف لحالها تحت 30% أو لما يسخن التلفون. وإذا سكّرت التطبيق بالسحب بتوقف.") }
-                Section {
-                    Button("اعمل نسخة احتياطية") { password = ""; asking = .export }
-                    Button("رجّع نسخة") { picking = true }
-                } header: { Text("نسخة احتياطية") } footer: {
-                    Text(done ?? "ملف واحد مشفّر فيه الذكريات ونص المحادثة. الصور والتسجيلات مش جواته، بتلاقيها بتطبيق «الملفات». إذا نسيت كلمة سره ما حدا بيقدر يفتحه.")
-                }
-                Section {
                     Button("حدّث \(Persona.name) من ملف") { pickingUpdate = true }
                     .fileImporter(isPresented: $pickingUpdate, allowedContentTypes: [UTType(filenameExtension: "chatup") ?? .data, .json, .data]) { result in
                         guard case .success(let url) = result else { return }
@@ -691,16 +884,36 @@ struct SettingsView: View {
                         do { updated = "تحدّثت: " + (try chat.update(from: Data(contentsOf: url))) } catch { updated = error.localizedDescription }
                     }
                     if chat.updateTitle != nil { Button("ارجع للشخصية الأصلية", role: .destructive) { chat.resetUpdate() } }
-                } header: { Text("تحديث \(Persona.name)") } footer: { Text(updated ?? chat.updateTitle.map { "التحديث الحالي: \($0)" } ?? "ملف صغير بيغيّر شخصيتها وأسلوبها بدون تطبيق جديد.") }
-                Section("العقل") {
-                    NavigationLink("القياسات والاختبار") { NumbersView() }
-                    if case .ready(let size) = store.state { LabeledContent("الحجم", value: Device.gigabytes(size)) }
-                    Button("احذف العقل", role: .destructive) { confirm = .model }
-                }
+                } header: { Text("هي") } footer: { Text(updated ?? parts.problem ?? "الملفات بتنزل مرة وحدة، الأفضل Wi‑Fi. من الإنترنت بتطلع كلمات البحث بس، ومحادثاتكم ما بتطلع.") }
                 Section {
+                    Picker("تبعتلك من حالها", selection: Binding(get: { chat.initiative == "off" ? "off" : "some" }, set: { chat.set("initiative", $0) })) {
+                        Text("آه، براحتها").tag("some"); Text("لا").tag("off")
+                    }
+                    if !notices {
+                        Button("اسمح بالإشعارات من إعدادات الآيفون") {
+                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
+                        }
+                    }
+                    Toggle("خلّيها صاحية بالخلفية", isOn: $awake)
+                    if awake { Toggle("اتصالها يرن بشاشة كاملة (تجربة)", isOn: $bigring) }
+                    Picker("خلفية المحادثة", selection: $wall) { ForEach(Wall.names.indices, id: \.self) { Text(Wall.names[$0]).tag($0) } }
+                } header: { Text("المراسلة") } footer: { Text("صاحية: بتكتبلك وبتتصل وإنت برا التطبيق. بتاخذ بطارية، وبتوقف لحالها تحت 30% أو لما يسخن التلفون، وإذا سكّرت التطبيق بالسحب.") }
+                Section {
+                    Toggle("قفل بالوجه", isOn: $locked)
+                    if locked {
+                        Picker("يقفل", selection: $minutes) { Text("على طول").tag(0); Text("بعد 5 دقايق").tag(5); Text("بعد ساعة").tag(60) }
+                    }
+                    Toggle("الإشعار بدون نص الرسالة", isOn: $quiet)
                     Button("امسح المحادثة", role: .destructive) { confirm = .chat }
                     Button("امسح كل إشي بتعرفه عني", role: .destructive) { confirm = .everything }
-                } footer: { Text("كل بياناتك على هالجهاز بس، محمية بقفل الآيفون.") }
+                } header: { Text("الخصوصية") } footer: { Text("كل بياناتك على هالجهاز بس. صوركم وتسجيلاتكم صارت جوا التطبيق ورا القفل، ومش بتطبيق «الملفات».") }
+                Section {
+                    Button("اعمل نسخة احتياطية") { password = ""; asking = .export }
+                    Button("رجّع نسخة") { picking = true }
+                    NavigationLink("عن التطبيق والملفات") { NumbersView(remove: { confirm = .model }) }
+                } header: { Text("النسخة الاحتياطية") } footer: {
+                    Text(done ?? "ملف واحد مشفّر فيه الذكريات والمحادثة والصور والتسجيلات. إذا نسيت كلمة سره ما حدا بيقدر يفتحه.")
+                }
             }
             .navigationTitle("الإعدادات").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { dismiss() } } }
@@ -766,6 +979,8 @@ struct SettingsView: View {
 
 struct NumbersView: View {
     @EnvironmentObject private var chat: ChatModel
+    @EnvironmentObject private var store: ModelStore
+    let remove: () -> Void
     @State private var copied = false
 
     var body: some View {
@@ -797,9 +1012,13 @@ struct NumbersView: View {
                         Text("أول كلمة \(ChatModel.number(m.firstToken)) ث · \(ChatModel.number(m.speed)) رمز/ث").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Section { LabeledContent("النموذج", value: chat.modelName.isEmpty ? "—" : chat.modelName) }
+                Section {
+                    LabeledContent("النموذج", value: chat.modelName.isEmpty ? "—" : chat.modelName)
+                    if case .ready(let size) = store.state { LabeledContent("الحجم", value: Device.gigabytes(size)) }
+                    Button("احذف العقل", role: .destructive, action: remove)
+                } footer: { Text("حذف العقل بيوقفها عن الحكي لحد ما ينزل من جديد (3.1 جيجا). الذكريات بتضل.") }
             }
         }
-        .navigationTitle("القياسات").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("عن التطبيق").navigationBarTitleDisplayMode(.inline)
     }
 }
