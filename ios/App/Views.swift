@@ -515,7 +515,7 @@ struct AlbumView: View {
                     Picker("كم صورة", selection: $count) { ForEach([3, 6, 10, 16], id: \.self) { Text("\($0)").tag($0) } }
                     Button("ابدأ جلسة تصوير") { chat.startSession(count) }
                 } else { Text("نزّل ملفات الصور أول إشي من الإعدادات.").foregroundStyle(.secondary) }
-            } footer: { Text("أحسن وقت بالليل، والتلفون عالشاحن وهالصفحة مفتوحة. ما بتقدر ترد عليك لحد ما تخلص أو توقّفها. كل صورة بتنبعت مرة وحدة.") }
+            } footer: { Text("أحسن وقت بالليل، والتلفون عالشاحن وهالصفحة مفتوحة. ما بتقدر ترد عليك لحد ما تخلص أو توقّفها. كل صورة بتنبعت مرة وحدة، ومنهم بتنزّل بحالتها." + (chat.hint.map { "\n\n" + $0.text } ?? "")) }
             if !items.isEmpty {
                 Section("جاهزة") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 6)], spacing: 6) {

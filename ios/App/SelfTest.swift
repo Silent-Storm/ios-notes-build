@@ -10,7 +10,7 @@ enum SelfTest {
         func check(_ name: String, _ ok: Bool, _ note: String = "") { print("SELFTEST \(ok ? "ok" : "FAILED") \(name) \(note)"); if !ok { bad += 1 } }
         do {
             let t = Date()
-            let sound = try await Voice.shared.say("وينك؟ اشتقتلك! طمّني، كيف كان يومك؟")
+            let sound = try await Voice.shared.say("وينك؟ اشتقتلك! طمّني، كيف كان يومك؟", low: false)
             check("voice", sound.count == 93_216, "\(sound.count) samples in \(Date().timeIntervalSince(t)) s")
             let file = try Media.save(sound: sound)
             let back = try AVAudioFile(forReading: Media.url(file))
@@ -21,6 +21,7 @@ enum SelfTest {
             for part in [[Float](repeating: 0.001, count: 16_000), slow, [Float](repeating: 0.001, count: 24_000)] { if let done = cutter.add(part) { cut = done } }
             check("listening", cut.map { $0.count > 40_000 } ?? false, "\(cut?.count ?? 0)")
         } catch { check("voice", false, error.localizedDescription) }
+        do { let day = (0..<4800).map { Float(sin(Double($0) * 0.9)) * 0.5 }, night = Voice.lower(day); check("evening voice", night.count == day.count && (night.map(abs).max() ?? 0) < 0.4 && (night.map(abs).max() ?? 0) > 0.05) }
         if let url = Persona.face { check("face", UIImage(contentsOfFile: url.path)?.size.width == 512) }
         do {
             let face = UIGraphicsImageRenderer(size: CGSize(width: 512, height: 640)).image { _ in UIColor.secondarySystemBackground.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 512, height: 640)) }

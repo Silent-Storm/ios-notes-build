@@ -6,7 +6,21 @@ final class Voice: @unchecked Sendable {
     private let queue = DispatchQueue(label: "room.voice", qos: .userInitiated)
     private var handle: OpaquePointer?
 
-    func say(_ text: String, speed: Float = 1) async throws -> [Float] {
+    /// Late in the evening people speak lower.
+    static var night: Bool { let h = Calendar.current.component(.hour, from: Date()); return h >= 22 || h < 6 }
+
+    func say(_ text: String, speed: Float = 1, low: Bool = Voice.night) async throws -> [Float] {
+        let sound = try await plain(text, speed: low ? speed * 0.94 : speed)
+        return low ? Self.lower(sound) : sound
+    }
+
+    /// A little quieter, and with less of the bright edge.
+    static func lower(_ sound: [Float]) -> [Float] {
+        var held: Float = 0
+        return sound.map { x in held += 0.62 * (x - held); return (0.45 * x + 0.55 * held) * 0.78 }
+    }
+
+    private func plain(_ text: String, speed: Float) async throws -> [Float] {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<[Float], Error>) in
             queue.async {
                 do { done.resume(returning: try self.speak(text, speed)) } catch { done.resume(throwing: error) }

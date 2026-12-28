@@ -246,7 +246,7 @@ final class ChatModel: ObservableObject {
         if UIApplication.shared.applicationState == .active { send(text); return }
         guard let heard = try? mind.call("heard", ["text": text]) else { return }
         Notices.shared.cancel(ids(heard["dropped"])); plan(heard["planned"])
-        if !Awake.shared.possible || !Awake.shared.working { plan((try? mind.call("leave_answer"))?["planned"]) }
+        if Awake.shared.possible, Awake.shared.working { Awake.shared.soon() } else { plan((try? mind.call("leave_answer"))?["planned"]) }
         refresh()
     }
 

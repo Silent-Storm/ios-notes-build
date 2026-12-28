@@ -21,6 +21,8 @@ final class Awake {
     /// She will be able to finish her answer after he has left.
     var possible: Bool { allowed }
     var working: Bool { work != nil }
+    private var hurry = false
+    func soon() { hurry = true }
 
     func start(_ file: URL) {
         guard work == nil, allowed, let sound = Self.silence() else { return }
@@ -35,8 +37,9 @@ final class Awake {
             await ChatModel.shared.rest() // the graphics memory is given back; writing here uses the ordinary chip
             var first = true
             while let self, !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(first ? 5 : 240)) } catch { return } // whether she writes then depends on what is on her mind, not on the minute
-                first = false
+                // Whether she writes then depends on what is on her mind, not on the minute. An answer he sent from a notification is read at once.
+                for _ in 0..<(first ? 1 : 48) { do { try await Task.sleep(for: .seconds(5)) } catch { return }; if self.hurry { break } }
+                first = false; self.hurry = false
                 guard self.allowed else { self.stop(); return }
                 await ChatModel.shared.moment(self.quiet, file)
             }
