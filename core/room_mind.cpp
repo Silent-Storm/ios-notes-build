@@ -1724,7 +1724,7 @@ struct room_mind {
         return false;
     }
     json shape(const string & original, bool last_try = false, bool ready = false) {
-        string reply = ready ? original : as_me(without_notes(own_dialect(original)));
+        string reply = ready ? as_me(original) : as_me(without_notes(own_dialect(original)));
         if (words(reply).empty() && !has_emoji(reply)) reply = words(original).empty() ? "" : "❤️"; // she only wrote that she sends a heart: then she sends one
         const string m = mood()["name"];
         auto last = run("SELECT text FROM message WHERE mine=0 ORDER BY id DESC LIMIT 3");
