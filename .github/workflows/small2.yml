@@ -1,0 +1,24 @@
+name: small2
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          pip install -q insightface==0.7.3 onnxruntime opencv-python-headless "numpy<2" 2>&1 | tail -2
+          T=$(gh release list -R leejet/stable-diffusion.cpp -L 1 --json tagName --jq '.[0].tagName'); echo "ENGINE $T"; gh release view $T -R leejet/stable-diffusion.cpp --json assets --jq '.assets[].name'
+          gh release download $T -R leejet/stable-diffusion.cpp -p '*Linux-Ubuntu-24.04-x86_64.zip' -D rel; mkdir bin; unzip -q rel/*.zip -d bin
+          mkdir -p out; gh release download small-1 -R "$GITHUB_REPOSITORY" -p small.tgz -D old && tar xzf old/small.tgz -C old && cp old/out/face.png out/
+          g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2" || echo "missing $1"; }
+          g llm.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & g t.gguf datGryphon/Bonsai-Image-Ternary-4B-GGUF/resolve/main/bonsai-image-ternary-4B-Q2_0-v2.gguf & g b.gguf rupeshs/FastSD-Flux2-GGUF/resolve/main/bonsai_image_4b-q1_0.gguf & wait
+          ls -la *.gguf *.safetensors
+          python tools/img/small2.py 2>&1; tar czf smallb.tgz out
+          gh release create smallb-${{ github.run_number }} smallb.tgz -t "small ${{ github.run_number }}" -n "test pictures"
