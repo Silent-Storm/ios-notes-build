@@ -163,6 +163,7 @@ vector<found_plan> plans_in(const string & text, long long now, long long off) {
                 if (says(what, {"فيكي", "معك", "عليكي", "الك"}) && !says(what, {"اتصل"})) break;
                 f.wake = first == "اصحي" || first == "اقوم" || first == "افيق"; f.doing = verb;
                 if (will && !f.dated) break;
+                if ((first == "ابلش" || first == "ابدا" || first == "اخلص" || first == "ارجع") && n < 2) break;
                 if (will && !f.timed && f.dated && f.day <= c.daynum) break;
                 if (f.wake && !f.timed) break;
                 if (first == "اصل" && !f.timed) break;

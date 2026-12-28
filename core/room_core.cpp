@@ -54,6 +54,7 @@ struct room_engine {
     std::vector<turn>   behind;             // the last turns of `history` that were not read yet
     std::vector<turn>   given;              // sample exchanges from an update file
     int32_t             pos = 0, side_pos = 0;
+    std::vector<llama_token> side;          // what the last side thought began with; the next one of the same kind does not read it again
     int32_t             mark = -1;          // where the last exchange begins, so it can be taken back
     int32_t             seq = 0;            // 0 the conversation, 1 a side thought that leaves it untouched
     bool                primed = false;
@@ -101,8 +102,9 @@ struct room_engine {
     void wipe() {
         llama_memory_clear(llama_get_memory(ctx), true);
         pos = side_pos = 0; mark = -1;
-        primed = false; behind.clear();
+        primed = false; behind.clear(); side.clear();
     }
+    void forget_side() { if (side.empty()) return; side.clear(); if (!llama_memory_seq_rm(llama_get_memory(ctx), 1, -1, -1)) wipe(); }
     room_status tell(int fed, const char * grammar, float temperature, int32_t max_tokens, room_piece_cb cb, void * user);
     // 0 ok, 1 cancelled, 2 failed
     int feed(const std::vector<llama_token> & t) {
@@ -319,7 +321,7 @@ room_status room_engine::tell(int r, const char * grammar, float temperature, in
     llama_sampler_chain_add(chain, llama_sampler_init_top_k(40));
     llama_sampler_chain_add(chain, llama_sampler_init_top_p(0.9f, 1));
     llama_sampler_chain_add(chain, llama_sampler_init_temp(temperature));
-    llama_sampler_chain_add(chain, llama_sampler_init_dist(opts.seed ? opts.seed : LLAMA_DEFAULT_SEED));
+    llama_sampler_chain_add(chain, llama_sampler_init_dist(seed++));
     std::string pending;
     if (r != 0) status = r == 1 ? ROOM_CANCELLED : ROOM_ERROR;
     for (int i = 0; r == 0 && i < max_tokens; ++i) {
@@ -337,7 +339,9 @@ room_status room_engine::tell(int r, const char * grammar, float temperature, in
     }
     llama_sampler_free(chain);
     if (rules) llama_sampler_free(rules);
-    if (!llama_memory_seq_rm(llama_get_memory(ctx), 1, -1, -1) || status == ROOM_ERROR) wipe();
+    // The question stays, the answer goes.
+    if (!llama_memory_seq_rm(llama_get_memory(ctx), 1, status == ROOM_OK || status == ROOM_TRUNCATED ? (llama_pos) side.size() : -1, -1) || status == ROOM_ERROR) wipe();
+    else if (status == ROOM_CANCELLED) side.clear();
     seq = 0; side_pos = 0;
     return status;
 }
@@ -366,10 +370,11 @@ room_status room_ask(room_engine * e, const char * system, const char * prompt, 
     e->open_reply(in);
     if ((int) in.size() + max_tokens + 8 > (int) llama_n_ctx(e->ctx)) return ROOM_TOO_LONG;
     if (e->pos + (int) in.size() + max_tokens + 8 > (int) llama_n_ctx(e->ctx)) e->wipe(); // no room for both
-    e->seq = 1; e->side_pos = 0;
-    llama_memory_seq_rm(llama_get_memory(e->ctx), 1, -1, -1);
-
-    const int r = e->feed(in);
+    size_t known = 0; while (known < e->side.size() && known + 1 < in.size() && e->side[known] == in[known]) ++known;
+    if (known < 64 || !llama_memory_seq_rm(llama_get_memory(e->ctx), 1, (llama_pos) known, -1)) { known = 0; llama_memory_seq_rm(llama_get_memory(e->ctx), 1, -1, -1); }
+    e->seq = 1; e->side_pos = (int32_t) known;
+    const int r = e->feed(std::vector<llama_token>(in.begin() + (long) known, in.end()));
+    e->side = in;
     return e->tell(r, grammar, temperature, max_tokens, cb, user);
 }
 
@@ -398,7 +403,7 @@ room_status room_look(room_engine * e, const char * eyes_path, const uint8_t * r
     const int need = (int) mtmd_helper_get_n_pos(chunks.get());
     if (need + max_tokens + 8 > (int) llama_n_ctx(e->ctx)) return ROOM_TOO_LONG;
     if (e->pos + need + max_tokens + 8 > (int) llama_n_ctx(e->ctx)) e->wipe();
-    e->seq = 1; e->side_pos = 0;
+    e->side.clear(); e->seq = 1; e->side_pos = 0;
     llama_memory_seq_rm(llama_get_memory(e->ctx), 1, -1, -1);
     llama_pos after = 0;
     const int32_t failed = mtmd_helper_eval_chunks(eyes.get(), e->ctx, chunks.get(), 0, 1, (int32_t) llama_n_batch(e->ctx), true, &after);
@@ -442,6 +447,7 @@ static room_status read_message(room_engine * e, const char * text, int room, ro
     e->open_reply(prompt);
 
     const int n_ctx = (int) llama_n_ctx(e->ctx);
+    if (e->pos + (int) prompt.size() + room + (int) e->side.size() + 8 > n_ctx) { const bool was = e->primed; e->forget_side(); if (was && !e->primed) return read_message(e, text, room, st, begins); }
     // Keep room for a reply. If there is none, start over with the most recent turns that fit.
     
     if (e->pos + (int) prompt.size() + room > n_ctx) {

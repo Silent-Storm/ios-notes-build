@@ -30,7 +30,7 @@ int main(int argc, char ** argv) {
         {"اليوم طلعت عالسطح أنظف الخزان", "لقيت فيه عصفور ميت", "نظفته مرتين"}, {"واحد سألني عن الطريق وضيعته", "بعثته عكس الاتجاه", "حاسس بالذنب"}, {"ابن أختي سألني من وين بيجوا الولاد", "قلتله اسأل أمك", "راح سألها قدام الكل"},
         {"لقيت دفتر من الصف الثاني", "خطي كان أحلى من هسا", "وفيه رسمة لبيت"}, {"المي بتنقط من السقف", "الجار اللي فوق مش راضي يصلح", "حطيت سطل"}, {"بفكر أسمي السيارة", "اسم بنت ولا شب؟"}, {"نزلت أشتري خبز ونسيت المصاري", "صاحب الفرن قالي خليها عليك"},
         {"بنتي رسمتني اليوم", "عملتلي راس كبير كثير", "علقتها عالثلاجة"}, {"صار لي شهر ما ضحكت من قلبي", "بس اليوم ضحكت", "بسبب فيديو سخيف"}, {"حجزت عند الحلاق وما إجا", "استنيت ساعة"}};
-    int answers = 0, wrong = 0, twice = 0, thought = 0, reread = 0; double think_ms = 0, first_ms = 0, all_ms = 0;
+    int instant = 0, twice_ = 0; int answers = 0, wrong = 0, twice = 0, thought = 0, reread = 0; double think_ms = 0, first_ms = 0, all_ms = 0;
     long long T = 1798401600; int c = 0;
     for (auto & talk : talks) {
         remove("/tmp/x.db"); remove("/tmp/x.db-wal"); remove("/tmp/x.db-shm"); auto * m = room_mind_open("/tmp/x.db"); T += 3 * 3600;
@@ -44,13 +44,14 @@ int main(int argc, char ** argv) {
             if (want == "photo") { auto t = call({{"do", "photo"}, {"text", his}}); if (t.contains("prompt")) { string raw = ask(t, 0.6f, 260); auto r = call({{"do", "photo_ready"}, {"text", his}, {"output", raw}}); printf("PLAN %s\n     => %s\n", raw.c_str(), r.dump().c_str()); } }
             if (want == "search") { auto t = call({{"do", "search"}, {"text", his}}); if (t.contains("prompt")) { string raw = ask(t, 0.4f, 60); printf("NET  %s => %s\n", raw.c_str(), call({{"do", "search_done"}, {"text", his}, {"output", raw}}).dump().c_str()); } }
             auto s0 = std::chrono::steady_clock::now(); auto th = call({{"do", "think"}});
-            if (th["none"] == false) { string raw = ask(th, 0.3f, 90); think_ms += ms_since(s0); ++thought; call({{"do", "think_done"}, {"text", th["text"]}, {"output", raw}}); for (auto & ch : raw) if (ch == '\n') ch = '|'; printf("  (  %s\n", raw.c_str()); }
+            if (th["none"] == false) { string raw = ask(th, 0.3f, 90); ++thought; if (call({{"do", "think_done"}, {"text", th["text"]}, {"output", raw}}).value("again", false)) { ++twice_; th = call({{"do", "think"}, {"again", true}}); if (th["none"] == false) { raw = ask(th, 0.6f, 90); call({{"do", "think_done"}, {"text", th["text"]}, {"output", raw}}); } } think_ms += ms_since(s0); for (auto & ch : raw) if (ch == '\n') ch = '|'; printf("  (  %s\n", raw.c_str()); }
             auto n = call({{"do", "prepare"}}); if (n["waiting"] != true) continue;
             std::vector<string> u, r; for (auto & x : n["turns"]) { u.push_back(x["user"]); r.push_back(x["reply"]); } std::vector<const char *> up, rp; for (size_t i = 0; i < u.size(); ++i) { up.push_back(u[i].c_str()); rp.push_back(r[i].c_str()); }
             std::vector<string> su, sr; for (auto & x : n["samples"]) { su.push_back(x[0]); sr.push_back(x[1]); } std::vector<const char *> sup, srp; for (size_t i = 0; i < su.size(); ++i) { sup.push_back(su[i].c_str()); srp.push_back(sr[i].c_str()); }
             json shape, drafts = json::array(); room_stats st{};
             const float heat[] = {0.5f, 0.75f, 0.95f, 0.95f, 0.95f}; const int several = n.value("several", 3);
-            for (int from = 0; from < several + 2; from += from ? 2 : several) {
+            if (n["instant"] == true) { ++instant; shape = call({{"do", "choose"}, {"texts", json::array()}, {"last", true}}); }
+            else for (int from = 0; from < several + 2; from += from ? 2 : several) {
                 const int k = from ? 2 : several; string raw[4];
                 room_set_system(e, n["system"].get<string>().c_str()); room_set_samples(e, sup.data(), srp.data(), (int) sup.size()); room_set_history(e, up.data(), rp.data(), (int) up.size());
                 auto s = std::chrono::steady_clock::now(); room_drafts(e, n["text"].get<string>().c_str(), heat + from, k, [](int32_t w, const char * p, void * x) { if (p) ((string *) x)[w] += p; }, raw, &st); all_ms += ms_since(s); first_ms += st.first_token_ms; ++answers; reread += st.prompt_tokens;
@@ -72,5 +73,5 @@ int main(int argc, char ** argv) {
         }
         room_mind_close(m);
     }
-    printf("\nTALK RESULT rounds %d, own words %d, more drafts %d, thought %d (%.0f ms each), first word %.0f ms, whole %.0f ms, read %d tokens each\n", answers, wrong, twice, thought, think_ms / std::max(thought, 1), first_ms / answers, all_ms / answers, reread / answers);
+    printf("\nTALK RESULT at once %d, thought again %d, rounds %d, own words %d, more drafts %d, thought %d (%.0f ms each), first word %.0f ms, whole %.0f ms, read %d tokens each\n", instant, twice_, answers, wrong, twice, thought, think_ms / std::max(thought, 1), first_ms / answers, all_ms / answers, reread / answers);
 }
