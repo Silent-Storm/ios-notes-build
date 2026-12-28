@@ -1,0 +1,25 @@
+name: warm
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get install -qq ffmpeg >/dev/null
+          ffmpeg -v error -y -i tools/snd/ref.flac tools/snd/ref.wav
+          python -m venv a && a/bin/pip install -q torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu && a/bin/pip install -q soundfile git+https://github.com/Oddadmix/Lahgtna-OmniVoice.git 2>&1 | tail -3
+          a/bin/python tools/snd/warm.py say 2>&1 | grep -v "it/s\|%|"
+          a/bin/python tools/snd/hear.py 2>&1 | grep HEARD || true
+          python -m venv b && b/bin/pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu && b/bin/pip install -q chatterbox-tts soundfile "setuptools<81" 2>&1 | tail -3
+          b/bin/python tools/snd/warm.py turn 2>&1 | grep -v "it/s\|%|\|Sampling"
+          tar czf warm.tgz out; ls -la warm.tgz
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create warm-${{ github.run_number }} warm.tgz -t "warm ${{ github.run_number }}" -n "test sounds"
