@@ -802,6 +802,7 @@ struct room_mind {
         string lately = his; for (auto & x : run("SELECT text FROM message WHERE mine=1 AND at<=? ORDER BY id DESC LIMIT 3", {now})) lately += "\n" + x["text"].get<string>();
         const auto theirs = stems(lately); int shared = 0; for (auto & x : mine) shared += theirs.count(x);
         v += 0.9 * std::min(shared, 2);
+        if (words(his).size() >= 4 && close(t, his) >= 0.75) v -= 3; // an echo
         double good = 0; for (auto & m : near) good = std::max(good, close(t, m.row["r"]) * std::min(1.0, m.score + 0.2)); v += 2.4 * good;
         size_t q = 0; for (size_t at = 0; (at = t.find("؟", at)) != string::npos; at += strlen("؟")) ++q;
         if (q > 1) v -= 1.0 * (double) (q - 1);
@@ -835,6 +836,7 @@ struct room_mind {
         for (auto & x : texts) {
             const string t = without_notes(own_dialect(x)); const auto w = words(t);
             if (w.size() < 3 || !fresh(t) || canned(t) || bookish(t) || breaks_role(t) || explicit_words(t) || off_subject(t)) continue;
+            if (close(t, his) >= 0.6) continue; // his own words handed back to him
             double v = -1.5 * hollow(t); int shared = 0; for (auto & s_ : stems(t)) shared += about.count(s_); v += 0.8 * std::min(shared, 2);
             if (w.size() > 16) v -= 0.15 * (double) (w.size() - 16);
             size_t q = 0; for (size_t at = 0; (at = t.find("؟", at)) != string::npos; at += strlen("؟")) ++q; if (q > 1) v -= (double) (q - 1);
@@ -965,6 +967,7 @@ struct room_mind {
             if (says(t, {"صوره بحر", "صوره قطه", "صوره بسه", "صوره بسس", "صوره سياره*", "صوره جبل*", "صوره قمر", "صوره غروب", "صوره طبيعه", "صوره مدينه", "صوره القدس", "صوره كلب", "صوره حصان", "صوره ورد*", "صوره اكل*"}) && !says(t, {"صورتك", "الك", "وانتي", "حالك", "معك"})) return "search";
             return "photo";
         }
+        if (give && says(t, {"اشي منك", "شي منك"})) return "photo";
         if (says(t, {"ورجيني ايدك", "فرجيني ايدك", "ورجيني وجهك", "فرجيني وجهك", "ورجيني شو", "فرجيني شو", "صوري*"})) return "photo";
         if (says(t, {"سمعيني صوتك", "رساله صوتيه", "تسجيل صوتي", "ابعتي صوت", "ابعتيلي صوت", "ابعتي تسجيل", "ابعتيلي تسجيل", "بصوتك", "بدي اسمع صوتك", "فويس", "اشتقت لصوتك"})) return "voice";
         if (says(t, {"بدي اتصل فيكي", "بدي اتصل فيك", "بدي احكي معك صوت", "نحكي مكالمه", "نعمل مكالمه"})) return "call";
