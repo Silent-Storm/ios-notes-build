@@ -114,8 +114,10 @@ final class ChatModel: ObservableObject {
         if let s = try? mind.call("settings") { readSettings(s) }
         if let info = try? mind.call("tune_info") { updateTitle = Self.title(info) }
         countAlbum()
-        if UserDefaults.standard.bool(forKey: "eyes.open") {
-            UserDefaults.standard.set(false, forKey: "eyes.open")
+        let looking = UserDefaults.standard.integer(forKey: "eyes.open")
+        if looking > 0 { // iOS closed the app over this picture: it is not opened a second time
+            UserDefaults.standard.set(looking, forKey: "eyes.skip")
+            UserDefaults.standard.set(0, forKey: "eyes.open")
             problem = "التطبيق سكّر وهي بتتطلع على صورتك، غالبًا لأن الذاكرة ما كفّت. سكّر التطبيقات الثانية وجرّب، وإذا تكررت احكيلي."
         }
         if !mind.works { problem = "ما قدرت أفتح ذاكرة \(Persona.name). سكّر التطبيق وافتحه مرة ثانية." }
@@ -310,7 +312,7 @@ final class ChatModel: ObservableObject {
 
     /// What is in the picture he sent, looked at once and kept with it.
     private func look() async {
-        guard let m = messages.last(where: { $0.mine }), m.media == "photo", m.about == nil, let file = m.file,
+        guard let m = messages.last(where: { $0.mine }), m.media == "photo", m.about == nil, m.id != UserDefaults.standard.integer(forKey: "eyes.skip"), let file = m.file,
               let eyes = PartsStore.files.first(where: { $0.key == "eyes" }), eyes.ready, let task = try? mind.call("look"), let prompt = task["prompt"] as? String else { return }
         let picture = await Task.detached { () -> (pixels: [UInt8], width: Int, height: Int)? in
             guard let whole = UIImage(contentsOfFile: Media.url(file).path) else { return nil }
@@ -319,9 +321,9 @@ final class ChatModel: ObservableObject {
             return UIGraphicsImageRenderer(size: size, format: format).image { _ in whole.draw(in: CGRect(origin: .zero, size: size)) }.cgImage.map(Painter.pixels)
         }.value
         guard let picture, !Task.isCancelled else { return }
-        UserDefaults.standard.set(true, forKey: "eyes.open") // if the phone closes the app over it, the next start knows why
+        UserDefaults.standard.set(m.id, forKey: "eyes.open") // if the phone closes the app over it, the next start knows why
         let r = await engine.look(eyes: eyes.url.path, picture: picture, prompt: prompt, grammar: task["grammar"] as? String, limit: Int32(task["limit"] as? Int ?? 220))
-        UserDefaults.standard.set(false, forKey: "eyes.open")
+        UserDefaults.standard.set(0, forKey: "eyes.open")
         guard !Task.isCancelled, r.status == ROOM_OK || r.status == ROOM_TRUNCATED, !r.text.isEmpty else { return }
         _ = try? mind.call("look_done", ["id": m.id, "output": r.text])
     }

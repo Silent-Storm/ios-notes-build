@@ -120,7 +120,7 @@ bool sorry(const string & t) { return says(t, {"اسف", "سامحيني", "حق
 bool sweet(const string & t) { return says(t, {"بحبك", "اشتقتلك", "مشتاقلك", "حبيبتي", "روحي", "عمري", "قمر", "حلوه", "بتجنني"}); }
 
 // He is upset with her, he forgives her, he asks for quiet, or he said he is leaving for now.
-bool cross(const string & t) { return says(t, {"زعلان منك", "زعلتيني", "زعلتني", "جرحتيني", "ضايقتيني", "عصبتيني", "خذلتيني", "مش طايقك", "ما بدي احكي معك", "ما بدي احكي معاك", "لا تحكي معي", "ما تحكي معي", "اتركيني", "حلي عني", "ابعدي عني", "مخاصمك", "مقاطعك", "متخانقين", "متشاجرين", "بكفي منك", "خلص بكفي"}); }
+bool cross(const string & t) { return says(t, {"زعلان منك", "زعلتيني", "زعلتني", "جرحتيني", "ضايقتيني", "عصبتيني", "خذلتيني", "مش طايقك", "ما بدي احكي معك", "ما بدي احكي معاك", "لا تحكي معي", "ما تحكي معي", "اتركيني", "حلي عني", "ابعدي عني", "مخاصمك", "مقاطعك", "احنا متخانقين", "بكفي منك", "خلص بكفي"}); }
 bool made_up(const string & t) { return says(t, {"سامحتك", "مسامحك", "بسامحك", "رضيت", "راضي", "صافي يا لبن", "تصالحنا", "نتصالح", "مش زعلان", "ما عدت زعلان", "خلص عادي", "حصل خير"}); }
 bool joking(const string & t) { return says(t, {"بمزح", "كنت امزح", "امزح معك", "بمزح معك", "مزحه"}); }
 // He says something from the heart; it is answered as such and never brushed aside.
@@ -806,6 +806,10 @@ struct room_mind {
         size_t q = 0; for (size_t at = 0; (at = t.find("؟", at)) != string::npos; at += strlen("؟")) ++q;
         if (q > 1) v -= 1.0 * (double) (q - 1);
         if (q && asked == 2) v -= 1.0; // an interview is not a talk
+        // The people and things of the examples do not walk into this talk.
+        std::set<string> theirs_too; for (auto & m : near) for (auto & x : stems(m.row["r"])) theirs_too.insert(x);
+        std::set<string> lent; for (auto & x : tune().value("samples", json::array())) for (auto & y : stems(x[0])) lent.insert(y);
+        int strays = 0; for (auto & x : mine) strays += lent.count(x) && !theirs.count(x) && !theirs_too.count(x); v -= 0.7 * std::min(strays, 3);
         const size_t most = most_words(his); if (w.size() > most) v -= 0.12 * (double) (w.size() - most);
         if (w.size() < 2 && words(his).size() >= 4) v -= 1.5;
         for (auto & x : w) { static const std::set<string> strange = {"مو", "الحين", "بدو", "ايش", "ليك", "هيدا", "منيحه؟", "كيفكم", "انتم", "نحن", "انتي", "حبيبتي", "سوف", "الذي", "التي", "لماذا", "جدا", "حقا", "عنجد", "ازا", "ياعمي"}; if (strange.count(x)) v -= 1.4; }
@@ -830,7 +834,7 @@ struct room_mind {
         string best; double top = 0.5; // it has to be about the two of them, or it is not worth ringing his phone
         for (auto & x : texts) {
             const string t = without_notes(own_dialect(x)); const auto w = words(t);
-            if (w.size() < 2 || !fresh(t) || canned(t) || bookish(t) || breaks_role(t) || explicit_words(t) || off_subject(t)) continue;
+            if (w.size() < 3 || !fresh(t) || canned(t) || bookish(t) || breaks_role(t) || explicit_words(t) || off_subject(t)) continue;
             double v = -1.5 * hollow(t); int shared = 0; for (auto & s_ : stems(t)) shared += about.count(s_); v += 0.8 * std::min(shared, 2);
             if (w.size() > 16) v -= 0.15 * (double) (w.size() - 16);
             size_t q = 0; for (size_t at = 0; (at = t.find("؟", at)) != string::npos; at += strlen("؟")) ++q; if (q > 1) v -= (double) (q - 1);
