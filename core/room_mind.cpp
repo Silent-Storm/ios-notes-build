@@ -1,4 +1,5 @@
 #include "room_mind.h"
+#include "room_words.h"
 #include "third_party/json.hpp"
 #include <sqlite3.h>
 #include <algorithm>
@@ -759,6 +760,18 @@ struct room_mind {
         if (danger(t) || laughing(t) || greeting(t) || words(t).size() < 2) return false;
         const auto v = like(t, 1); return v.empty() || v[0].score < 0.6;
     }
+    // "بسة" is a cat, not a smile: the words of his message that are easily misread, with their meaning.
+    static string meanings(const string & text) {
+        static const auto all = [] { std::map<string, std::pair<string, string>> m; for (auto & x : everyday_words) { m[plain(x[0])] = {x[0], x[1]}; const string s_ = stem(plain(x[0])); if (decode(s_).size() > 2) m.emplace(s_, std::make_pair(string(x[0]), string(x[1]))); } return m; }();
+        string o; int n = 0; std::set<string> told; const auto w = words(text);
+        auto tell = [&](const string & shown_, const string & k) { const auto it = all.find(k); if (it == all.end() || n >= 9 || !told.insert(it->second.second).second) return false; o += (o.empty() ? "" : "; ") + shown_ + " = " + it->second.second; ++n; return true; };
+        for (size_t i = 0; i < w.size(); ++i) {
+            if (i + 1 < w.size() && tell(w[i] + " " + w[i + 1], w[i] + " " + w[i + 1])) { ++i; continue; }
+            if (tell(w[i], w[i]) || tell(w[i], stem(w[i]))) continue;
+            auto v = decode(w[i]); if (v.size() > 4 && (v[0] == 0x628 || v[0] == 0x639 || v[0] == 0x644)) { v.erase(v.begin()); const string k = encode(v); if (!tell(w[i], k)) tell(w[i], stem(k)); }
+        }
+        return o;
+    }
     json think_task() {
         const json none = {{"none", true}};
         const string text = unanswered(), w = wish(text);
@@ -769,13 +782,13 @@ struct room_mind {
         string talk; int n = 0; for (auto & x : run("SELECT mine, text FROM (SELECT id, mine, text FROM message WHERE at<=? AND kind!='later' AND (media IS NULL OR media!='call') AND id<=(SELECT coalesce(max(id),0) FROM message WHERE mine=0 AND kind!='later' AND at<=?) ORDER BY id DESC LIMIT 6) ORDER BY id", {now, now})) if (!forbidden(x["text"])) { string l = cut(x["text"], 140); for (auto & c : l) if (c == '\n') c = ' '; talk += string(x["mine"] == 1 ? "He: " : "She: ") + l + "\n"; ++n; }
         string one = text; for (auto & c : one) if (c == '\n') c = ' ';
         const string who = tune().value("role", false) ? "the man she loves" : "her friend";
-        return {{"none", false}, {"text", text}, {"limit", 90}, {"system", "You read Palestinian Arabic texts perfectly. You work out what " + who + " just told a warm, quick, 24-year-old woman, and the one short thing she would text back. She reacts to the exact thing he said: she picks one concrete detail and asks about it, takes his side, teases him a little or gives a small practical idea. Never general questions such as 'what is wrong' or 'tell me more'."},
-            {"prompt", string("He: المدير صرخ علي قدام الكل\nhappened: his boss yelled at him in front of everybody\nfeels: humiliated\nsay: In front of everybody? That is low. Did you answer him?\n\n"
-                "He: لقيت مفتاح بالشارع\nhappened: he found a key in the street\nfeels: curious\nsay: A car key or a house key? Leave it at the nearest shop, somebody is going crazy looking for it.\n\n"
-                "He: صاحبي نسي موعدنا\nhappened: his friend forgot their meeting\nfeels: let down\nsay: And you were standing there waiting? Next time he pays for the coffee.\n\n"
-                "He: رح أصبغ الباب أحمر\nhappened: he is going to paint the door red\nfeels: excited\nsay: Red? The whole street will know your house now. Which red, dark or bright?\n\n"
-                "He: لسا بستنى الدور\nhappened: he is still waiting for his turn\nfeels: bored\nsay: How many people are in front of you? Talk to me until they call you.\n\n"
-                "Now this one.\n") + talk + "He: " + cut(one, 300) + "\nhappened:"},
+        return {{"none", false}, {"text", text}, {"limit", 90}, {"system", "Palestinian text messages from " + who + ". Say in English what happened, how he feels, and the one short thing a warm, quick-witted 24-year-old woman texts back about exactly that."},
+            {"prompt", string("He: المدير صرخ علي قدام الكل\n(المدير = the boss; صرخ = yelled)\nhappened: his boss yelled at him in front of everybody\nfeels: humiliated\nsay: In front of everybody? That is low. Did you answer him?\n\n"
+                "He: لقيت مفتاح بالشارع\n(لقيت = found)\nhappened: he found a key in the street\nfeels: curious\nsay: A car key or a house key? Leave it at the nearest shop, somebody is going crazy looking for it.\n\n"
+                "He: صاحبي نسي موعدنا\n(صاحبي = my friend)\nhappened: his friend forgot that they were meeting\nfeels: let down\nsay: And you were standing there waiting? Next time he pays for the coffee.\n\n"
+                "He: رح أصبغ الباب أحمر\nhappened: he is going to paint the door red\nfeels: excited\nsay: Red? The whole street will know your house now.\n\n"
+                "She: وين إنت؟\nHe: لسا بستنى الدور\n(لسا = still; بستنى = waiting; الدور = the turn, queue)\nhappened: he is still waiting for his turn\nfeels: bored\nsay: How many people are in front of you? Talk to me until they call you.\n\n"
+                "He: ركبت الرف لحالي\n(ركبت = installed; لحالي = by myself)\nhappened: he put up the shelf by himself\nfeels: proud\nsay: By yourself? Now I have a list of things for you to fix.\n\n") + talk + "He: " + cut(one, 300) + "\n" + (meanings(text).empty() ? "" : "(" + meanings(text) + ")\n") + "happened:"},
             {"grammar", "root ::= \" \" l \"\\nfeels: \" f \"\\nsay: \" y\nl ::= [a-zA-Z0-9 ,.'-]{4,110}\nf ::= [a-z ,]{3,30}\ny ::= [a-zA-Z0-9 ,.'?!-]{6,150}"}};
     }
     json think_done(const string & text, const string & out) {
@@ -792,6 +805,12 @@ struct room_mind {
     }
     // ---------- her drafts ----------
     // She writes a few and sends the one a girl would send. What counts can be said in rules, so the choice is the same every time.
+    // She pins "بالضبط" on every question. A girl hardly ever says it.
+    static string plainly(const string & t) {
+        if (words(t).size() < 4) return t;
+        string o = t; for (auto k : {" بالضبط", " بالزبط", " تحديدا", " تحديدًا"}) for (size_t at; (at = o.find(k)) != string::npos;) o.erase(at, strlen(k));
+        return o;
+    }
     static int hollow(const string & t) { // sentences that fit under any message, and so under none
         static const std::initializer_list<const char *> all[] = {{"بالضبط", "بالزبط"}, {"شو اللي"}, {"احكيلي شو"}, {"احكيلي كل", "خبرني كل", "كل اشي"}, {"يا عمي", "يا عمو"}, {"شو صار معك", "شو في جديد", "شو اخبارك"}, {"انا بسمعك", "انا هون عشانك", "انا موجوده"}, {"بقلبك", "ببالك بالضبط", "بتفكر فيه"},
             {"فضفض*"}, {"لا تقلق", "كل شي بيمشي", "كل اشي رح يكون"}, {"شو قصدك"}, {"شو يعني"}, {"بشوفك و*"}, {"يا سلام"}, {"بالتفصيل"}, {"انا كمان بحس"}, {"احساس*"}, {"جد عنجد"}};
@@ -799,7 +818,7 @@ struct room_mind {
     }
     static vector<string> sentences(const string & t) { vector<string> v; string c; for (auto x : decode(t + "\n")) { if (x == '\n' || x == '.' || x == '!' || x == 0x61F || x == 0x60C) { if (!trim(c).empty()) v.push_back(trim(c)); c.clear(); } else c += encode({x}); } return v; }
     double worth(const string & raw, const string & his, const vector<match> & near) {
-        const string t = without_notes(own_dialect(raw)); const auto w = words(t);
+        const string t = plainly(without_notes(own_dialect(raw))); const auto w = words(t);
         if (w.empty()) return has_emoji(t) && words(his).size() <= 2 ? 0 : -50;
         double v = 0;
         if (!wrong_with(t, his).empty()) v -= 6;
@@ -864,7 +883,7 @@ struct room_mind {
     json choose(const json & texts, bool last) {
         const string his = unanswered(); const auto near = like(his, 3); const string w = wish(his);
         string best; double top = -99; json all = json::array(); bool own = true;
-        for (auto & x : texts) { const string t = x; const double v = worth(t, his, near); all.push_back(v); if (v > top) { top = v; best = t; } }
+        for (auto & x : texts) { const string t = says(his, {"بالضبط", "بالزبط"}) || w == "time" ? x.get<string>() : plainly(x); const double v = worth(t, his, near); all.push_back(v); if (v > top) { top = v; best = t; } }
         // Words of her own that fit this very situation stand beside the drafts, and win only over empty ones.
         if (w.empty() || w == "longing") for (auto & m : near) if (m.score >= 0.5) { const bool quotes = m.row["r"].get<string>().find("«") != string::npos; const double v = (quotes ? std::min(0.0, worth(m.row["r"], his, {})) : 0.0) + 0.2 + 1.9 * m.score + (wrong_with(m.row["r"], his).empty() ? 0 : -6); if (v > top) { top = v; best = m.row["r"]; own = false; } }
         json o = shape(best, last || top > -1);
