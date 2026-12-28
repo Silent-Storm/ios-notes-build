@@ -1,0 +1,20 @@
+name: img
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: |
+          pip install -q torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q "diffusers==0.35.1" "transformers<5" accelerate safetensors peft 2>&1 | tail -2
+          free -g | head -2; python tools/img/fast.py 2>&1 | grep -v "it/s\|s/it\|%|"
+          tar czf fast.tgz out
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create img-${{ github.run_number }} fast.tgz -t "fast ${{ github.run_number }}" -n "samples"

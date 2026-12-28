@@ -5,3 +5,4 @@ out/
 *.xcodeproj
 ios/App/Info.plist
 .DS_Store
+__pycache__/
