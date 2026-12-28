@@ -5,8 +5,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.5.1"
-    CURRENT_PROJECT_VERSION: "7"
+    MARKETING_VERSION: "0.5.2"
+    CURRENT_PROJECT_VERSION: "8"
     TARGETED_DEVICE_FAMILY: "1,2"
     CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
     GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "ROOM_EYES=1"]
@@ -33,6 +33,7 @@ targets:
         LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/../vendor/lib-$(PLATFORM_NAME)"]
         OTHER_LDFLAGS: ["-force_load", "$(SRCROOT)/../vendor/lib-$(PLATFORM_NAME)/libllama_all.a", "-Wl,-no_exported_symbols", "-lsqlite3", "-lc++", "-framework", "Accelerate", "-framework", "Metal", "-framework", "Foundation", "-framework", "CoreML"]
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         GCC_OPTIMIZATION_LEVEL: "2"
     info:
       path: App/Info.plist

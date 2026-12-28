@@ -42,6 +42,9 @@ final class Voice: @unchecked Sendable {
         return sound
     }
 
+    /// Gives its memory back; the next sentence loads it again.
+    func rest() { queue.async { if let h = self.handle { room_voice_close(h); self.handle = nil } } }
+
     private func speak(_ text: String, _ speed: Float) throws -> [Float] {
         var why = [CChar](repeating: 0, count: 256)
         if handle == nil {

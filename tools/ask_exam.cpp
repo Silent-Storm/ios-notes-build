@@ -24,13 +24,13 @@ int main(int argc, char ** argv) {
     int n = 0, empty = 0, second = 0; double ms = 0;
     auto turn = [&](const string & his, bool show) {
         call({{"do", "heard"}, {"text", his}}); auto s0 = std::chrono::steady_clock::now();
-        auto th = call({{"do", "think"}}); if (th["none"] == false) { string raw = ask(th, 0.3f, 90); call({{"do", "think_done"}, {"text", th["text"]}, {"output", raw}}); if (show) printf("  (  %s\n", flat(raw).c_str()); }
-        auto p = call({{"do", "prepare"}});
-        if (const string q = p.value("look_up", ""); !q.empty()) { // what the app does with the encyclopedia
+        if (const string q = call({{"do", "look_up"}})["query"]; !q.empty()) { // what the app does with the encyclopedia
             string out; const string cmd = "curl -s -m 12 -G 'https://ar.wikipedia.org/w/api.php' --data-urlencode 'gsrsearch=" + q + "' -d 'action=query&format=json&generator=search&gsrlimit=1&prop=extracts&exintro=1&explaintext=1&exchars=500'"; if (FILE * f = popen(cmd.c_str(), "r")) { char b[4096]; size_t k; while ((k = fread(b, 1, sizeof b, f)) > 0) out.append(b, k); pclose(f); }
             json f; try { json j = json::parse(out); for (auto & x : j["query"]["pages"]) f = {{"title", x["title"]}, {"text", x.value("extract", "")}}; } catch (...) {} if (!f.is_object()) f = {{"title", ""}, {"text", ""}};
-            call({{"do", "found"}, {"title", f["title"]}, {"text", f["text"]}}); p = call({{"do", "prepare"}}); if (show) printf("  [  %s -> %s%s\n", q.c_str(), f["title"].get<string>().c_str(), p["text"].get<string>().find("قريتي هسا") != string::npos ? " (used)" : " (not used)");
+            call({{"do", "found"}, {"title", f["title"]}, {"text", f["text"]}}); if (show) printf("  [  %s -> %s\n", q.c_str(), f["title"].get<string>().c_str());
         }
+        auto th = call({{"do", "think"}}); if (th["none"] == false) { string raw = ask(th, 0.3f, 90); call({{"do", "think_done"}, {"text", th["text"]}, {"output", raw}}); if (show) printf("  (  %s%s\n", th["prompt"].get<string>().find("encyclopedia") != string::npos ? "[read] " : "", flat(raw).c_str()); }
+        auto p = call({{"do", "prepare"}});
         std::vector<string> u, r, su, sr; for (auto & x : p["turns"]) { u.push_back(x["user"]); r.push_back(x["reply"]); } for (auto & x : p["samples"]) { su.push_back(x[0]); sr.push_back(x[1]); }
         auto c = [](std::vector<string> & v) { std::vector<const char *> o; for (auto & x : v) o.push_back(x.c_str()); return o; }; auto up = c(u), rp = c(r), sup = c(su), srp = c(sr);
         json shape, drafts = json::array(); const float heat[] = {0.5f, 0.75f, 0.95f, 0.95f, 0.95f, 1.0f, 1.0f}; const int several = p.value("several", 3);

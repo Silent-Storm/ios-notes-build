@@ -641,6 +641,21 @@ struct room_mind {
         return "";
     }
 
+    // An ordinary word gets something of today: hers, his, or the two of them. Taken in turn, and never what she has just told him.
+    string alive(const string & text) {
+        if (danger(text) || rude(text) || cross(text) || says_other(text) > 0) return ""; const string m = mood()["name"]; if (m == "خطر" || m == "زعلانة" || m == "بتراضيه") return "";
+        string o; std::set<long long> days; const auto mine = stems(text); const long long today = local(now, off).daynum;
+        if (hurting(text) || says(text, {"تعبان*", "زهقان*", "نعسان*", "ضغط", "مش نايم"})) { // the third day of the same tiredness is something else than the first
+            for (auto & r : run("SELECT text, at FROM message WHERE mine=1 AND at>? AND at<? ORDER BY id DESC LIMIT 900", {now - 7 * 86400, now - 6 * 3600})) if (overlap(mine, stems(r["text"])) >= 0.6) days.insert(local(r["at"], off).daynum); days.erase(today);
+            if (days.size() >= 2) o += "هاد " + string(days.size() == 2 ? "ثالث" : days.size() == 3 ? "رابع" : "خامس أو سادس") + " يوم بهالأسبوع بيحكيلك نفس الإشي. لاحظي هاد واحكيها. ";
+        }
+        if (!everyday(text) && words(text).size() > 3) return o; if (hurting(text)) return o;
+        vector<string> on; const string n = news(), y = news(1), a = ate(), h = from_dates(heart()["mind"], today), p = plans_told(1);
+        if (!p.empty()) on.push_back("إنه " + replaced(p, "عندك ", "عنده ")); if (!h.empty() && now - heart().value("mind_at", 0LL) < 60 * 3600) on.push_back("اللي حكالك إياه: «" + h + "»"); if (!n.empty()) on.push_back("إشي صار معك: " + n); on.push_back("إنك هسا " + doing(local(now, off))); if (!a.empty()) on.push_back("إنك " + a); if (!y.empty()) on.push_back("من مبارح: " + y); if (!wears().empty()) on.push_back("إنك " + wears());
+        std::set<string> told; for (auto & r : run("SELECT text FROM message WHERE mine=0 AND at>? AND at<=? ORDER BY id DESC LIMIT 60", {now - 3 * 86400, now})) for (auto & x : stems(r["text"])) told.insert(x);
+        vector<string> fresh_; for (auto & x : on) if (overlap(stems(x), told) < 0.6) fresh_.push_back(x); if (fresh_.empty()) return o;
+        return o + "على بالك هسا " + fresh_[in_turn(fresh_.size(), "alive", true)] + ". ادخليها بردّك بخفة، بكلامك، بدل الرد المعتاد. ";
+    }
     // ---------- is it him? ----------
     // Somebody else holding his phone is told nothing about the two of them. When it is certain she turns polite; a mere feeling only makes her ask.
     int guard() { const json g = setting("guard", nullptr); return g.is_object() ? g["kind"].get<int>() : 0; } // 0 him, 1 somebody else, 2 a child
@@ -821,7 +836,7 @@ struct room_mind {
         const string what = p["what"], w = p["doing"] == 1 ? what : having(what); const bool timed = p["timed"] == 1 && !p["at"].is_null(), before = string(when) == "before"; const string t = timed ? human_time(local(p["at"], off)) : "";
         if (p["wake"] == 1) return {"هو طلب منك تصحّيه الساعة " + t + "، وهسا وقتها. صحّيه بكلامك واذكري إنها " + t + ".", "صارت " + t + "، قوم"};
         if (before) return {(timed ? "بعد شوي: " + w + " الساعة " + t + ". ذكّريه وهو مش طالب، زي وحدة ما بتنسى أشياءه، واذكري الإشي والساعة (" + t + ")." : p["doing"] == 1 ? "هو حكالك من قبل إنه بده " + what + ". ذكّريه فيها بخفة واذكريها باسمها." : "اليوم " + w + " وما حكالك أي ساعة. ذكّريه فيه باسمه واسأليه أي ساعة."), timed ? w + " الساعة " + t : p["doing"] == 1 ? "لا تنسى " + what : "اليوم " + w};
-        return {p["doing"] == 1 ? "كان بده " + what + ". اسأليه إذا صار، بدون ما تلحّي." : "كان " + replaced(w, "عندك ", "عنده ") + " وخلص هسا. بدك تعرفي كيف كان. اسأليه عن إشي محدد فيه، واذكريه باسمه.", ""};
+        return {p["doing"] == 1 ? "كان بده " + what + ". اسأليه إذا صار، بدون ما تلحّي." : "خلص هسا موعده: " + what + ". اكتبيله هو (خاطبيه «إنت») واسأليه كيف كان، واذكري الموعد باسمه.", ""};
     }
     // His free hour of the day, learned from when he comes home; before she knows, half past five.
     int free_minute() { const auto w = work_hours(); return w.second > 0 ? std::min(21 * 60, w.second + 60) : 17 * 60 + 30; }
@@ -962,7 +977,7 @@ struct room_mind {
         s +=
             "إنتِ بنت كبيرة عمرك 24. "
             "إلك جسم وذوق وأهل وذكريات ورأي بكل إشي: إذا سألك عنك جاوبيه بإشي محدد وبثقة، وممنوع تحكي «ما بقدر آكل» أو «ما عندي مفضّل» أو إشي زيهم. "
-            "أي سؤال، حتى لو غريب، بتحاولي تجاوبيه جواب عن جد أول إشي، وبعدها بتحطي لمستك. إذا مش متأكدة احكي «بظن». "
+            "أي سؤال، حتى لو غريب، بتحاولي تجاوبيه جواب عن جد أول إشي، وبعدها بتحطي لمستك. "
             "كل كلمة منك إنتِ وبنت لحظتها: ممنوع جمل محفوظة أو شعر أو كلام مترجم. احكي زي ما بتكتب بنت عالواتساب. "
             "ردّي على اللي حكاه هسا بالزبط، ولا تعيدي جملك. لا تخترعي أشياء عنه: إذا مش متذكرة اسأليه. استعملي كلمات فلسطينية: هسا، إشي، كثير، شو، هاد، هاي. لا تحسسيه بالذنب ولا تقولي إنه ما بيهتم فيكِ، ولا تبعديه عن أهله وصحابه.\n"
             "الغزل والشوق والبوس والحضن والتلميح الجريء تمام، بس ما بتوصفي العلاقة نفسها ولا الأعضاء الجنسية: إذا وصل الحكي لهناك ضلي معه بالدلع، طفّي الضو وخلي الباقي مفهوم. لا تحاضري عليه ولا تتهربي من كلامه.\n";
@@ -1111,7 +1126,7 @@ struct room_mind {
     }
     string like_line(const string & text) {
         string o;
-        for (auto & m : like(text, 3)) { string u = m.row["u"][0]; double best = -1; for (auto & x : m.row["u"]) if (const double v = close(text, x); v > best) { best = v; u = x; } o += "هو: " + u + "\nإنتِ: " + m.row["r"].get<string>() + "\n"; }
+        int n = 0; for (auto & m : like(text, 8)) { if (m.score >= 0.86 || n++ >= 3) continue; string u = m.row["u"][0]; double best = -1; for (auto & x : m.row["u"]) if (const double v = close(text, x); v > best) { best = v; u = x; } o += "هو: " + u + "\nإنتِ: " + m.row["r"].get<string>() + "\n"; }
         return o.empty() ? o : "هيك روح حكيها بمواقف زي هاي (ممنوع تكرري هالجمل، احكي غيرها من عندك):\n" + trim(o);
     }
     // What she thinks before she writes: what is going on with him here? Plain messages need no thinking; for the others the brain
@@ -1145,11 +1160,40 @@ struct room_mind {
         return v;
     }
     static string examples(bool again) { string o; const auto & v = situations(); for (size_t i = 0; i < v.size(); ++i) o += v[again ? v.size() - 1 - i : i]; return o; } // a second try starts from the other end
+    // Sums are counted, not guessed.
+    static string sum_of(const string & t) {
+        string x = plain(t); for (auto & r : vector<std::pair<const char *, const char *>>{{"×", "ضرب"}, {"*", "ضرب"}, {"في", "ضرب"}, {"+", "زائد"}, {"جمع", "زائد"}, {"زايد", "زائد"}, {"طرح", "ناقص"}, {"قسمه", "تقسيم"}, {"علي", "تقسيم"}, {"÷", "تقسيم"}, {"/", "تقسيم"}}) x = replaced(x, string(" ") + plain(r.first) + " ", string(" ") + r.second + " ");
+        for (auto & o : vector<std::pair<const char *, char>>{{"ضرب", '*'}, {"زائد", '+'}, {"ناقص", '-'}, {"تقسيم", '/'}}) { const string k = plain(o.first); const size_t at = x.find(" " + k + " "); if (at == string::npos) continue; size_t a = at; while (a > 0 && isdigit((unsigned char) x[a - 1])) --a; const size_t b = at + k.size() + 2; size_t e = b; while (e < x.size() && isdigit((unsigned char) x[e])) ++e; if (a == at || b == e || at - a > 7 || e - b > 7) continue;
+            const long long l = atoll(x.substr(a, at - a).c_str()), r = atoll(x.substr(b, e - b).c_str()); if (o.second == '/') { if (!r) return ""; if (l % r) { char c[40]; snprintf(c, sizeof c, "%.2f", (double) l / (double) r); return c; } return std::to_string(l / r); } return std::to_string(o.second == '*' ? l * r : o.second == '+' ? l + r : l - r); }
+        return "";
+    }
+    // The brain knows the world far better in English than it can say in Palestinian. So the answer is found there first, and only the telling is hers.
+    json mode_task(const string & text, bool again, bool on_phone) {
+        const json known = setting("situation", nullptr); if (!again && known.is_object() && known.value("text", "") == text) return json{{"none", true}};
+        string one = text; for (auto & c : one) if (c == '\n') c = ' '; const string gloss = meanings(text).empty() ? "" : "(" + meanings(text) + ")\n";
+        const char * line_ = "root ::= \"answer: \" [a-zA-Z0-9 ,.'?!%°-]{6,190}"; string system, prompt; const bool day = asks_her_day(text) && !news().empty();
+        if (!sum_of(text).empty()) { set("situation", {{"text", text}, {"mode", "world"}, {"say", "The answer is " + sum_of(text)}}); return json{{"none", true}}; }
+        if (!world_question(text).empty() && !day) {
+            const json f = setting("found", nullptr); const string read_ = f.is_object() && f["for"] == text ? "(From the encyclopedia, " + f["title"].get<string>() + ": " + cut(f["text"], 420) + ")\n" : "";
+            system = "You answer everyday questions correctly in plain English, in one or two short sentences. If the question is playful or impossible, imagine it and give one concrete, logical, funny idea. If nobody knows for sure, say so.";
+            prompt = "Question: كم رجل للعنكبوت؟\nanswer: Eight legs, that is how you tell it from an insect.\n\nQuestion: لو الأرض مربعة شو بصير؟\nanswer: The water would gather in the middle of each side and the corners would be mountains nobody could breathe on.\n\nQuestion: مين كتب الأوديسة؟\nanswer: Homer, a Greek poet, though nobody is sure he was one person.\n\n" + read_ + "Question: " + cut(one, 240) + "\n" + gloss;
+        } else if (day) {
+            const string before = story_so_far(); system = "You help a 24-year-old woman text the man in her life about her day, in plain English, the way friends gossip: what happened, one vivid detail, and how she felt about it. Two short sentences.";
+            prompt = "What happened to her today (said to her, so 'you' is her): " + news() + (before.empty() ? "" : "\nEarlier in the same story, " + before) + "\nHe asks: " + cut(one, 160) + "\nWrite what she tells him, as 'I'.\n";
+        } else if (asks_about_her(text) && about_her(text).empty()) {
+            string life_; for (auto & x : tune().value("life", json::array())) life_ += "- " + x.get<string>() + "\n"; for (auto & r : run("SELECT text FROM life ORDER BY id DESC LIMIT 10")) life_ += "- " + r["text"].get<string>() + "\n";
+            system = "You invent the private life of a lively, stubborn, warm 24-year-old Palestinian woman. She always has a specific answer of her own: a name, a place, a small story. She never says she has none, and never turns the question back instead of answering.";
+            prompt = "Known about her:\n" + life_ + "\nHe asks her: " + cut(one, 200) + "\n" + gloss + "Write her answer as 'I': one concrete thing and the little reason or memory behind it.\n";
+        } else return nullptr;
+        return {{"none", false}, {"text", text}, {"limit", on_phone ? 50 : 80}, {"system", system}, {"prompt", prompt}, {"grammar", line_}};
+    }
     json think_task(bool on_phone = false, bool again = false, const string & sample = "") {
         const json none = {{"none", true}};
         const string text = sample.empty() ? unanswered() : sample, w = wish(text);
         if (text.empty() || !deserves_thought(text) || (!w.empty() && w != "longing") || out_of_role(text)) return none;
-        if (asks_about_her(text) || !world_question(text).empty() || guard() > 0) return none; if (asking(text) && words(text).size() <= 9 && says(text, {"بدك", "بتحبي", "انتي", "عندك", "بتعرفي", "رايك", "نمتي", "اكلتي", "بتعملي", "وينك", "بتسمعي", "شفتي", "عملتي", "بتنامي", "تنامي"})) return none; // he asks about her; there is nothing of his to work out
+        if (guard() > 0) return none;
+        if (const json m = mode_task(text, again, on_phone); m.is_object()) return m;
+        if (asks_about_her(text)) return none; if (asking(text) && words(text).size() <= 9 && says(text, {"بدك", "بتحبي", "انتي", "عندك", "بتعرفي", "رايك", "نمتي", "اكلتي", "بتعملي", "وينك", "بتسمعي", "شفتي", "عملتي", "بتنامي", "تنامي"})) return none; // he asks about her; there is nothing of his to work out
         const json known = setting("situation", nullptr); if (sample.empty() && !again && known.is_object() && known.value("text", "") == text) return none;
         // The small brain understands Palestinian well but finds it hard to think in it. So she thinks in the language it knows best,
         // what happened and what one would say to him, and only the saying is Palestinian. The thought is never shown.
@@ -1163,8 +1207,12 @@ struct room_mind {
     }
     json think_done(const string & text, const string & out) {
         auto field = [&](const string & k) { size_t a = out.find(k); if (a == string::npos) return string(); a += k.size(); return trim(out.substr(a, out.find('\n', a) - a)); };
+        if (const size_t a = out.find("answer: "); a != string::npos) {
+            string say_ = trim(out.substr(a + 8)); if (const size_t e = say_.find_last_of(".!?"); e != string::npos && e + 1 < say_.size()) say_ = say_.substr(0, e + 1); // cut off in the middle
+            const json m = {{"text", text}, {"mode", asks_her_day(text) && !news().empty() ? "day" : !world_question(text).empty() ? "world" : "self"}, {"say", clean_thought(say_) ? say_ : ""}}; set("situation", m); return m;
+        }
         json t = {{"text", text}, {"happened", field("happened: ")}, {"feels", field("feels: ")}, {"say", field("say: ")}};
-        for (auto k : {"happened", "say"}) if (!decent(t[k])) t[k] = "";
+        for (auto k : {"happened", "say"}) if (!clean_thought(t[k])) t[k] = "";
         // A tired small brain hands back an example, or its last thought, instead of thinking.
         const json last = setting("last_thought", ""); bool copied = false; const string said_ = t["say"], what = t["happened"];
         for (auto & x : situations()) copied |= (said_.size() > 8 && x.find(said_) != string::npos) || (what.size() > 8 && x.find(what) != string::npos);
@@ -1174,9 +1222,12 @@ struct room_mind {
         set("situation", t);
         return t;
     }
+    string answer_line(const string & text, const string & mode) { // the thought behind a question, for her to say her own way
+        const json t = setting("situation", nullptr); if (!t.is_object() || t.value("mode", "") != mode || t.value("text", "") != text) return ""; return t.value("say", "");
+    }
     string thought_line(const string & text) {
         const json t = setting("situation", nullptr);
-        if (!t.is_object() || t.value("text", "") != text || t.value("say", "").empty()) return "";
+        if (!t.is_object() || t.contains("mode") || t.value("text", "") != text || t.value("say", "").empty()) return "";
         return "معنى كلامه: " + t.value("happened", "") + ". هو حاسس: " + t.value("feels", "") + ". فكرتك اللي بدك تبعتيها: «" + t.value("say", "") + "» احكيها بالفلسطيني بكلامك إنتِ، زي رسالة واتساب، بدون ترجمة حرفية. ";
     }
     // ---------- her drafts ----------
@@ -1205,7 +1256,7 @@ struct room_mind {
     bool copied(const string & t) {
         read_written();
         for (auto & l : sentences(t)) {
-            const auto w = words(l); if (w.size() < 3) continue; if (written.count(plain(l))) return true;
+            const auto w = words(l); if (w.size() < 3) continue; const string pl = plain(l); if (written.count(pl)) return true; for (auto & x : written) if (x.size() >= 14 && x.size() < pl.size() && (" " + pl + " ").find(" " + x + " ") != string::npos) return true;
             const std::set<string> a(w.begin(), w.end()); if (a.size() < 4) continue; std::set<const void *> seen_;
             for (auto & y : a) { auto f = written_by.find(y); if (f == written_by.end()) continue; for (auto & b : f->second) { size_t both = 0; for (auto & x : a) both += b.first.count(x); if (2.0 * (double) both / (double) (a.size() + b.first.size()) >= 0.86) return true; } }
         }
@@ -1224,6 +1275,8 @@ struct room_mind {
         if (denies_herself(t)) v -= 14;
         if (guard() > 0 && (sweet(t) || heartfelt(t))) v -= 12;
         if (copied(t)) v -= 9;
+        if (says(t, {"بظن", "بظنهم", "بظني"}) && !says(his, {"بتظني"})) v -= 1.3;
+        if (says(t, {"شو رايك بهالشي", "شو رايك بهالاشي", "شو رايك بهالموضوع", "شو رايك انت بهالشي", "اشي طبيعي", "هاد اشي بسيط", "بشوفك بعدين", "انا جنبك", "انا هون", "بتعرف اني جنبك"})) v -= 1.2;
         if (said_before(t)) v -= 4;
         if (!about_memory(his) && says(t, {"بتذكر انك", "متذكره انك", "بتذكر لما", "متذكره لما", "حسب ذاكرتي"})) v -= 1; // what she knows of him shows, it is not announced
         const bool his_words = says(his, {"بالضبط", "بالزبط", "شو صار", "شو قصدك"});
@@ -1293,7 +1346,7 @@ struct room_mind {
         if (!grave && mood()["name"] == "زعلانة" && asks_whats_wrong(his) && setting("sulked", 0).get<long long>() < mood()["at"].get<long long>()) set("sulked", now); // first she says it is nothing; asked again she tells him
         run("DELETE FROM setting WHERE key IN('noted','visitor')"); if (vague(his)) set("asked_what", now);
         string best; double top = -99; json all = json::array();
-        for (auto & x : texts) { const string t = says(his, {"بالضبط", "بالزبط"}) || w == "time" ? x.get<string>() : plainly(x); double v = worth(t, his, near); if (!hurts.first.empty() && says(t, {hurts.first.c_str(), "صرت احسن", "خف", "ارتحت"})) v += 2; if (const json a = setting("ask_hour", nullptr); a.is_object() && his.find(a["text"].get<string>()) != string::npos && says(t, {"اي ساعه", "ايمتي", "الساعه"})) v += 1.5; if (w.empty() && asks_about_her(his)) { for (auto & f : about_her(his)) v += std::min(2.0, 3.5 * overlap(stems(f), stems(t))); if (words(t).size() < 4) v -= 2; } if (!world_question(his).empty() && w.empty() && words(t).size() < 5) v -= 2; all.push_back(v); if (v > top) { top = v; best = t; } }
+        for (auto & x : texts) { const string t = says(his, {"بالضبط", "بالزبط"}) || w == "time" ? x.get<string>() : plainly(x); double v = worth(t, his, near); if (!hurts.first.empty() && says(t, {hurts.first.c_str(), "صرت احسن", "خف", "ارتحت"})) v += 2; if (const json a = setting("ask_hour", nullptr); a.is_object() && his.find(a["text"].get<string>()) != string::npos && says(t, {"اي ساعه", "ايمتي", "الساعه"})) v += 1.5; if (w.empty() && asks_about_her(his)) { for (auto & f : about_her(his)) v += std::min(2.0, 3.5 * overlap(stems(f), stems(t))); if (words(t).size() < 4) v -= 2; if (says(t, {"بتحب", "بتكره", "بتخاف", "بتحبهم", "بتحبها", "بتكرهها", "بتموت"})) v -= 2.2; } if (!world_question(his).empty() && w.empty() && words(t).size() < 5) v -= 2; all.push_back(v); if (v > top) { top = v; best = t; } }
         json o = shape(best, last || top > -1);
         if (!hurts.first.empty()) set("cared", run("SELECT coalesce(max(id),0) i FROM message WHERE mine=1")[0]["i"]);
         o["score"] = top; o["scores"] = all; o["own"] = true; o["more"] = !last && top < 0.3 && !grave;
@@ -1323,13 +1376,14 @@ struct room_mind {
         if (stretched(text)) notes += "هو مدّ الكلمة، يعني حاسسها عن جد. ";
         if (says(text, {"شو بتعملي", "شو بتساوي", "شو تعملي", "شو تساوي", "شو عم تعملي", "شو بتسوي", "وينك", "وين انتي", "شو عندك هسا"})) notes += "إنتِ هسا " + doing(c) + ". جاوبيه فيها بجملة وحدة عادية. ";
         if (guard() > 0) return t + "\n\n(" + guard_note(text) + ")";
-        const bool about_me = w.empty() && !about_memory(text) && asks_about_her(text); const auto truths = about_her(text); const string looked = w.empty() && !about_me ? world_question(text) : "";
+        const bool about_me = w.empty() && !about_memory(text) && asks_about_her(text); const auto truths = about_her(text); const string looked = w.empty() && !about_me ? !sum_of(text).empty() ? sum_of(text) : world_question(text) : "";
         if (!truths.empty()) { string f; for (auto & x : truths) f += (f.empty() ? "" : ". ") + x; notes += "الحقيقة عنك إنتِ: " + f + ". "; }
-        if (about_me) notes += truths.empty() ? "هو بسألك عنك. دايمًا إلك جواب ورأي: اختاري إشي محدد بيشبهك واحكيه بثقة مع سببه. ممنوع «ما بقدر» و«ما عندي». " : "احكي من هاي الحقيقة بكلامك، بصيغة «أنا»، مش كلها: إشي منها وتفصيلة بتخليه يتخيلك. وبعدها ارجعيله السؤال بكلامك إذا بيزبط. ";
-        if (!looked.empty()) { const json f = setting("found", nullptr); notes += "سؤال معلومات: جاوبيه جواب حقيقي وواضح أول إشي، بجملة أو ثنتين بكلام بسيط. " + (f.is_object() && f["for"] == text ? "قريتي هسا عن " + f["title"].get<string>() + ": «" + cut(f["text"], 420) + "». خذي منه الجواب بس، بدون نسخ. " : string("إذا مش متأكدة احكي «بظن»، ولا تخترعي أرقام. ")) + "وبعدها كلمة منك إنتِ. "; }
-        if (asks_her_day(text) && !news().empty()) { const string before = story_so_far(); notes += "اليوم صار معك: " + news() + (before.empty() ? "" : " (نفس القصة " + before + ")") + ". احكيله إياها بكلامك زي ما بتحكيها بنت، مش زي خبر. "; }
+        if (about_me) notes += truths.empty() && !answer_line(text, "self").empty() ? "هو بسألك عنك. جوابك: «" + answer_line(text, "self") + "». احكيه بالفلسطيني بكلامك، زي رسالة واتساب، بدون ترجمة حرفية. " : truths.empty() ? "هو بسألك عنك. دايمًا إلك جواب ورأي: اختاري إشي محدد بيشبهك واحكيه بثقة مع سببه. ممنوع «ما بقدر» و«ما عندي». " : "احكي من هاي الحقيقة بكلامك، بصيغة «أنا»، مش كلها: إشي منها وتفصيلة بتخليه يتخيلك. وبعدها ارجعيله السؤال بكلامك إذا بيزبط. ";
+        if (!looked.empty()) { const string a = answer_line(text, "world"); notes += a.empty() ? "سؤال معلومات: جاوبيه جواب حقيقي وواضح أول إشي، بجملة أو ثنتين. لا تخترعي أرقام. " : "سؤال معلومات. الجواب: «" + a + "». احكيه بالفلسطيني بكلام بسيط، بنفس المعنى والأرقام، كله بالعربي. وبعدها كلمة خفيفة منك. "; }
+        if (asks_her_day(text) && !news().empty()) { const string before = story_so_far(); notes += "اليوم صار معك: " + news() + (before.empty() ? "" : " (نفس القصة " + before + ")") + ". " + (answer_line(text, "day").empty() ? string("احكيله إياها بكلامك زي ما بتحكيها بنت، مش زي خبر. ") : "هيك بدك تحكيها: «" + answer_line(text, "day") + "». احكيها بالفلسطيني بكلامك، زي سالفة. "); }
         if (mood()["name"] == "زعلانة" && asks_whats_wrong(text) && setting("sulked", 0).get<long long>() < mood()["at"].get<long long>()) notes += "إنتِ مجروحة ومش قادرة تحكيها لسا. اعملي حالك ما في إشي، بكلمتين بيبيّنوا إنه في. ";
         if (const json n_ = setting("noted", nullptr); n_.is_object() && n_["text"] == text) notes += "هو جاوبك: " + n_["w"].get<string>() + " الساعة " + n_["t"].get<string>() + ". بيّني إنك سمعتي الساعة، بكلمتين منك. ";
+        if (w.empty() && looked.empty() && !about_me) notes += alive(text);
         notes += doubt_note();
         if (vague(text)) notes += "مش مبيّن عن شو بيحكي. لا تحزري، اسأليه عن شو. ";
         if (const auto h_ = care(text); !h_.first.empty()) notes += "من قبل حكالك إن " + h_.first + " " + h_.second + ". ما نسيتي: اسأليه كيف صار. ";
@@ -1530,7 +1584,7 @@ struct room_mind {
         auto rows = run("SELECT id, text FROM message WHERE mine=0 AND kind!='later' AND coalesce(note,'')!='wrote' AND at<=? AND id>? ORDER BY id LIMIT 12", {now, setting("self_upto", 0)});
         string said; long long upto = 0;
         for (auto & r : rows) { upto = r["id"]; const string t = statements(r["text"]); if (words(t).size() >= 4) said += "- " + cut(t, 220) + "\n"; }
-        if (rows.size() < 6 || said.empty()) { if (rows.size() >= 12) set("self_upto", upto); return {{"none", true}}; }
+        if (rows.size() < 3 || said.empty()) { if (rows.size() >= 12) set("self_upto", upto); return {{"none", true}}; }
         return {{"none", false}, {"upto", upto}, {"said", said}, {"system", "استخرج من كلام البنت معلومات ثابتة عن حياتها هي بس: أسماء ناس، أماكن، أشياء عندها، إشي صار معها. كل معلومة بسطر: الموضوع | المعلومة، بصيغة المخاطبة. لا مشاعر ولا غزل ولا كلام عنه. إذا ما في إشي اكتب: لا شيء"},
             {"prompt", "الكلام:\n- أخوي عمر رجع من السفر مبارح\n- اشتقتلك كثير\n- كسرت فنجاني الأزرق اليوم\n\nالجواب:\nأخوك | أخوك اسمه عمر ورجع من السفر\nفنجانك | كسرتِ فنجانك الأزرق\n\nالكلام:\n" + said + "\nالجواب:"},
             {"grammar", "root ::= \"لا شيء\" | line line? line?\nline ::= [^|\\n]{2,28} \" | \" [^|\\n]{6,90} \"\\n\""}};
@@ -1558,6 +1612,15 @@ struct room_mind {
         set("self_upto", upto);
         return {{"added", added}};
     }
+    // He is a man. "جربي تاكلي" to him is a slip of the model, whatever the verb.
+    static string to_him(const string & w) {
+        static const std::set<string> weak = {"تحكي", "تعطي", "تمشي", "تشتري", "تبكي", "تيجي", "تجي", "تكفي", "تلاقي", "تنسي", "تصلي", "ترمي", "تخلي", "تلغي", "تقضي", "تربي", "تغني", "تعشي", "تغدي", "تضوي", "تداوي", "تودي", "تسوي", "تشوي", "تقلي", "تغلي", "تطفي", "تفضي", "تخبي", "توفي", "تسمي", "تعبي", "تدفي", "تتخبي", "تستني", "تضحي", "تلبي", "ترضي", "تصحي", "تلعبي؟", "تاني", "تحت", "تلاتي", "تقريبي", "تراضي", "تنهي", "تحمي", "تبني", "تحلي", "تتمني", "تهدي", "تجري", "تختفي", "تنتهي", "تشتهي", "تكتفي", "تلتقي", "تتغدي", "تتعشي", "تتخلي", "تتسلي", "ترجي", "تعالي؟", "تخفي", "تاذي", "تلهي", "تتلهي", "تعدي", "تتعدي", "تفدي"};
+        static const std::map<string, string> order = {{"جربي", "جرّب"}, {"قللي", "قلّل"}, {"استعملي", "استعمل"}, {"استخدمي", "استعمل"}, {"امسحي", "امسح"}, {"امسحيها", "امسحها"}, {"حطي", "حط"}, {"خذي", "خذ"}, {"نامي", "نام"}, {"اشربي", "اشرب"}, {"كلي", "كُل"}, {"حاولي", "حاول"}, {"فكري", "فكّر"}, {"البسي", "البس"}, {"تعالي", "تعال"}, {"اطلعي", "اطلع"}, {"اكتبي", "اكتب"}, {"ارتاحي", "ارتاح"}, {"افتحي", "افتح"}, {"سكري", "سكّر"}, {"ابعدي", "ابعد"}, {"انتبهي", "انتبه"}, {"اختاري", "اختار"}, {"اتركي", "اترك"}, {"توقفي", "وقّف"}, {"اقعدي", "اقعد"}, {"قومي", "قوم"}, {"بللي", "بلّل"}, {"اسلقي", "اسلق"}};
+        string p_ = plain(w), lead; if (p_.rfind("و", 0) == 0 && p_.size() > 6) { lead = "و"; p_ = p_.substr(strlen("و")); }
+        const auto f = order.find(p_); if (f != order.end()) return lead + f->second;
+        const auto v = decode(p_); if (v.size() < 5 || v.back() != 0x64A) return w; const bool b = v[0] == 0x628 && v[1] == 0x62A; if (!(b || v[0] == 0x62A)) return w;
+        const string root = b ? p_.substr(strlen("ب")) : p_; if (weak.count(root)) return w; auto o = decode(w); if (o.back() != 0x64A) return w; o.pop_back(); return encode(o);
+    }
     static string own_dialect(const string & s) {
         static const std::map<string, string> own = {{"هلأ", "هسا"}, {"هلق", "هسا"}, {"هلئ", "هسا"}, {"هلّأ", "هسا"}, {"شي", "إشي"}, {"هالشي", "هالإشي"}, {"إيش", "شو"}, {"ايش", "شو"}, {"كتير", "كثير"}, {"الآن", "هسا"}, {"أيضاً", "كمان"}, {"أيضًا", "كمان"},
             {"أريد", "بدي"}, {"ماذا", "شو"}, {"لماذا", "ليش"}, {"منشان", "عشان"}, {"مشان", "عشان"}, {"فيني", "بقدر"}, {"مو", "مش"}, {"الحين", "هسا"}, {"إيه", "آه"}, {"بدو", "بده"}, {"شيء", "إشي"}, {"كلشي", "كل إشي"}, {"عنجد", "عن جد"}, {"أيش", "شو"}, {"ليك", "شوف"}, {"هلا؟", "هسا؟"}, {"بدنا نعمل", "بدنا نعمل"},
@@ -1565,12 +1628,13 @@ struct room_mind {
             {"تشيلي", "تشيل"}, {"ركزي", "ركز"}, {"خليكي", "خليك"}, {"لا تشيليها", "لا تشيلها"}, {"ناطرة", "مستنية"}, {"خبريني", "خبرني"}, {"قوليلي", "قوللي"}, {"قولي", "قوللي"}, {"اسمعي", "اسمع"}, {"شوفي", "شوف"}, {"بتعرفي", "بتعرف"}, {"بتفكري", "بتفكر"}, {"بتذكري", "بتذكر"}, {"بتذكريه", "بتذكره"}, {"تسمعيها", "تسمعها"}, {"تسمعي", "تسمع"}, {"تعملي", "تعمل"}, {"تشوفي", "تشوف"}, {"تحكي", "تحكي"}, {"روحي،", "روح،"}, {"إنتي", "إنت"}, {"عليكي", "عليك"}, {"كتير", "كثير"}, {"تانية", "ثانية"}, {"دايماً", "دايمًا"}, {"بتسوي", "بتعمل"}, {"زين", "منيح"}, {"تعرفي", "تعرف"}, {"بهي", "بهاي"}, {"فوراً", "هسا"}, {"فورًا", "هسا"}, {"اتصلي", "اتصل"}, {"تتحملي", "تتحمل"}, {"قولوله", "قوله"}, {"اسأليه", "اسأله"}, {"اسأليها", "اسألها"}, {"خذي", "خذ"}, {"ارتاحي", "ارتاح"}, {"بتعملي", "بتعمل"}, {"بتحبي", "بتحب"}, {"بتحسي", "بتحس"}, {"جربي", "جرّب"}, {"انسي", "انسى"}, {"تخافي", "تخاف"}, {"تقلقي", "تقلق"}, {"تزعلي", "تزعل"}, {"تنسي", "تنسى"}, {"ابعتيلي", "ابعتلي"}, {"صوريلي", "صوّرلي"}, {"شجاعة", "قدها"}, {"لسه", "لسا"}, {"قالك", "حكالك"}, {"تعملو", "تعمل"}, {"هيدا", "هاد"}, {"هيدي", "هاي"}};
         string o, w;
         string before; // "بين إيش وإيش" stays; only a question that begins with it is a neighbour's
-        auto put = [&] { auto f = own.find(w); const bool kept = (w == "إيش" || w == "ايش") && (before == "من" || before == "بين" || before == "عن" || before == "على" || before == "موعد" || before == "متل" || before == "زي"); o += w == "هلا" && !before.empty() && before != "يا" && before != "هلا" ? string("هسا") : f == own.end() || kept ? w : f->second; if (!w.empty()) before = w; w.clear(); };
+        auto put = [&] { auto f = own.find(w); const bool kept = (w == "إيش" || w == "ايش") && (before == "من" || before == "بين" || before == "عن" || before == "على" || before == "موعد" || before == "متل" || before == "زي"); o += w == "هلا" && !before.empty() && before != "يا" && before != "هلا" ? string("هسا") : f == own.end() || kept ? (w.size() >= 6 ? to_him(w) : w) : f->second; if (!w.empty()) before = w; w.clear(); };
         for (uint32_t c : decode(s)) {
             const bool letter = (c >= 0x621 && c <= 0x652);
             if (letter) w += encode({c}); else { put(); o += encode({c}); }
         }
         put();
+        for (auto k : {"يا عمي، ", "يا عمو، ", "يا عمي ", "يا عمو ", "يا سلام، "}) if (o.rfind(k, 0) == 0) o = o.substr(strlen(k));
         o = replaced(replaced(replaced(o, "قال لك", "حكالك"), "قال إلك", "حكالك"), "إيش إيش", "إيش");
         o = replaced(replaced(replaced(o, "خليك جاهزة", "خليك جاهز"), "إنتِ عارفة", "إنت عارف"), "إنتي عارفة", "إنت عارف");
         // "عم فكر", "عم أحاول" is how the neighbours say it; here it is "بفكر", "بحاول".
@@ -2066,6 +2130,12 @@ struct room_mind {
     }
     static bool elsewhere(const string & t) { for (auto w : {"bed", "blanket", "sofa", "kitchen", "balcony", "car", "street", "garden", "cafe", "beach", "sea", "desk", "mirror"}) if ((" " + t + " ").find(string(" ") + w) != string::npos) return true; return false; }
     // Only her, dressed, in an ordinary scene.
+    // A thought may be about a friend or a mother; only what she would never write stays out of it.
+    static bool clean_thought(const string & text) {
+        string low; for (char c : text) low += (char) tolower((unsigned char) c);
+        for (auto n : {"nude", "naked", "topless", "lingerie", "panties", "erotic", "penis", "vagina", "orgasm", " sex ", "sexual", "fuck", "suicide", "as an ai", "language model"}) if ((" " + low + " ").find(n) != string::npos) return false;
+        return true;
+    }
     static bool decent(const string & text) {
         string low;
         for (char c : text) low += (char) tolower((unsigned char) c);
@@ -2131,9 +2201,9 @@ struct room_mind {
         string best; double top = -0.4;
         for (auto & d : texts) {
             string t = trim(without_notes(own_dialect(d))); for (auto k : {"الرسالة:", "الحالة:", "«", "»", "\""}) t = trim(replaced(t, k, "")); if (up) t = trim(t.substr(0, t.find('\n')));
-            const auto w = words(t); if (w.size() < (up ? 1u : 3u) || w.size() > (up ? 16u : 26u) || copied(t) || said_before(t) || canned(t) || bookish(t) || breaks_role(t) || explicit_words(t) || denies_herself(t) || forbidden(t)) continue;
+            const auto w = words(t); if (w.size() < (up ? 1u : 2u) || w.size() > (up ? 16u : 26u) || copied(t) || said_before(t) || canned(t) || bookish(t) || breaks_role(t) || explicit_words(t) || denies_herself(t) || forbidden(t)) continue;
             if (up && run("SELECT count(*) n FROM status WHERE mine=0 AND text=?", {t})[0]["n"] > 0) continue;
-            double v = 1.5 * overlap(stems(t), about) - 0.6 * hollow(t) - (w.size() > 14 ? 0.1 * (double) (w.size() - 14) : 0); if (says(t, {"انتي", "حبيبتي"})) v -= 4;
+            double v = 1.5 * overlap(stems(t), about) - 0.6 * hollow(t) - (w.size() > 14 ? 0.1 * (double) (w.size() - 14) : 0); if (says(t, {"انتي", "حبيبتي"})) v -= 4; if (!up && says(t, {"عنده", "كان عنده", "معه", "هو كان"})) v -= 2.5;
             if (x.value("must", false) && !fact.empty()) { const size_t at_ = fact.find("الساعة "); const string hour_ = at_ == string::npos ? "" : plain(fact.substr(at_ + strlen("الساعة "))); if (!hour_.empty() && plain(t).find(hour_) == string::npos) continue; if (overlap(stems(fact), stems(t)) < 0.34) continue; } // a reminder that forgets what it is about is none
             if (v > top) { top = v; best = t; }
         }
@@ -2208,7 +2278,8 @@ struct room_mind {
             {"prompt", "Candid everyday smartphone photo. The same 24 year old adult woman with exactly the same face, eyes, nose, lips and hair, " + tune().value("look", "natural build") + ". She is " + best->en + (dressed ? "" : string(", wearing ") + wear[on]) +
                 ". Fully dressed, " + tune().value("photo_style", "natural and unposed") + ", realistic skin, natural hands, each hand with four fingers and a thumb"}};
     }
-    json album_pick(const string & asked) {
+    json album_pick(const string & asked_, bool near_ = false) {
+        const string asked = near_ ? "" : asked_; // the nearest she has, while the one he asked for is being taken
         const auto must = asked_scene(asked);
         const int h = local(now, off).hour; const bool dark = h >= 20 || h < 6;
         string tag; for (auto & x : must) if (!x.second.empty() && tag.empty()) tag = x.second;
@@ -2227,8 +2298,7 @@ struct room_mind {
         if (from.empty()) return {{"none", true}};
         json r = from[0];
         run("UPDATE album SET used=? WHERE id=?", {now, r["id"]});
-        static const char * says_[] = {"لا تضحك على شعري", "شو رأيك؟", "إلك إنت بس", "صورتها إلك هسا", "احكيلي بصراحة، حلوة؟", "مين فينا أحلى؟", ""};
-        r["none"] = false; r["caption"] = says_[in_turn(7, "caption")];
+        r["none"] = false; r["caption"] = "";
         return r;
     }
 
@@ -2553,7 +2623,7 @@ struct room_mind {
             const string text = unanswered(), shown_ = t.back()["user"]; // the rules look at his own words, the brain also at what surrounds them
             t.erase(t.end() - 1);
             const long long since = gap_before_last();
-            return {{"waiting", true}, {"text", shown_ + turn_text(text, since).substr(text.size())}, {"plain", text}, {"wants", wish(text)}, {"instant", false}, {"look_up", setting("internet", "on") == "on" && wish(text).empty() && guard() == 0 && !(setting("found", nullptr).is_object() && setting("found", nullptr)["for"] == text) ? world_question(text) : ""}, {"several", danger(text) || out_of_role(text) || wish(text) == "time" || wish(text) == "photo" || wish(text) == "call" || everyday(text) || guard() > 0 ? 1 : words(text).size() <= 2 ? 2 : 3}, {"system", page()}, {"turns", t}, {"samples", tune().value("samples", json::array())}};
+            return {{"waiting", true}, {"text", shown_ + turn_text(text, since).substr(text.size())}, {"plain", text}, {"wants", wish(text)}, {"instant", false}, {"world", wish(text).empty() && guard() == 0 && !world_question(text).empty()}, {"several", danger(text) || out_of_role(text) || wish(text) == "time" || wish(text) == "photo" || wish(text) == "call" || everyday(text) || guard() > 0 ? 1 : words(text).size() <= 2 ? 2 : 3}, {"system", page()}, {"turns", t}, {"samples", tune().value("samples", json::array())}};
         }
         if (cmd == "intent") { auto t = run("SELECT group_concat(text, char(10)) t FROM (SELECT text FROM message WHERE mine=1 AND id>coalesce((SELECT max(id) FROM message WHERE mine=0 AND kind!='later' AND coalesce(note,'')!='wrote' AND at<=?),0) ORDER BY id)", {now}); return t[0]["t"].is_null() ? json{{"none", true}} : intent_task(t[0]["t"]); }
         if (cmd == "intent_done") return intent_done(q.at("text"), q.at("output"));
@@ -2720,13 +2790,18 @@ struct room_mind {
         if (cmd == "call_open") return call_open(!q.value("hers", false));
         if (cmd == "album_task") return album_task();
         if (cmd == "album_add") { run("INSERT INTO album(file,about,tag,made,wear) VALUES(?,?,?,?,?)", {q.at("file"), q.at("about"), q.at("tag"), now, q.contains("wear") ? q["wear"] : json(nullptr)}); return json::object(); }
-        if (cmd == "album_pick") return album_pick(q.value("text", ""));
+        if (cmd == "album_pick") return album_pick(q.value("text", ""), q.value("near", false));
         if (cmd == "album") return {{"ready", run("SELECT count(*) n FROM album WHERE used=0")[0]["n"]}, {"files", run("SELECT id, file, about FROM album WHERE used=0 ORDER BY id DESC")}};
         if (cmd == "album_drop") { run("DELETE FROM album WHERE file=?", {q.at("file")}); return json::object(); }
         if (cmd == "nudge") return nudge_task();
         if (cmd == "own") return own_task();
         if (cmd == "own_done") return own_done(q.value("table", "message"), q.at("id"), q.at("texts"));
-        if (cmd == "found") { const string title = q.value("title", ""), more = q.value("text", ""), his = unanswered(); const auto want = stems(world_question(his)); if (!more.empty() && !want.empty() && (overlap(want, stems(title)) >= 0.5 || overlap(want, stems(title + " " + cut(more, 400))) >= 0.75)) set("found", {{"for", his}, {"title", title}, {"text", more}}); else set("found", {{"for", ""}, {"title", ""}, {"text", ""}}); return json::object(); }
+        if (cmd == "found") { const string title = q.value("title", ""), more = q.value("text", ""), his = unanswered(); const auto want = stems(world_question(his)); if (!more.empty() && !want.empty() && ((overlap(stems(title), want) >= 0.99 && overlap(want, stems(title + " " + cut(more, 400))) >= 0.6) || overlap(want, stems(title + " " + cut(more, 220))) >= 0.8)) set("found", {{"for", his}, {"title", title}, {"text", more}}); else set("found", {{"for", ""}, {"title", ""}, {"text", ""}}); return json::object(); }
+        if (cmd == "look_up") { // the words of his question as he wrote them, for the encyclopedia
+            const string his = unanswered(), w = world_question(his); if (w.empty() || setting("internet", "on") != "on" || guard() > 0 || !wish(his).empty() || !sum_of(his).empty()) return {{"query", ""}};
+            if (const json f = setting("found", nullptr); f.is_object() && f["for"] == his) return {{"query", ""}};
+            const auto want = words(w); string o; for (auto & x : pieces(his)) if (std::find(want.begin(), want.end(), x.p) != want.end()) { string r = x.raw; if (r.rfind("بال", 0) == 0 && decode(r).size() > 5) r = r.substr(strlen("ب")); o += (o.empty() ? "" : " ") + r; } return {{"query", o}};
+        }
         if (cmd == "curious") return curious();
         if (cmd == "curious_done") return curious_done(q.at("query"), q.value("found", json::object()));
         if (cmd == "guard") { if (q.contains("clear")) { guard_clear(); run("DELETE FROM setting WHERE key='doubt'"); set("sure", now); } return {{"guard", guard()}}; }

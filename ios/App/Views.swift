@@ -12,6 +12,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scene
     @State private var update: Data?
     @State private var done: String?
+    @State private var counted = ""
 
     private func open(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -148,7 +149,7 @@ struct ChatView: View {
     @State private var fixed = false          // the recording goes on without his finger
     @State private var showing: Bool = false  // her statuses
     @ObservedObject private var recorder = Recorder.shared
-    @AppStorage("wall") private var wall = 0
+    @AppStorage("wall") private var wall = 5
 
     private enum Page: String, Identifiable { case memories, settings, her, search, files; var id: String { rawValue } }
 
@@ -238,7 +239,7 @@ struct ChatView: View {
                         .accessibilityLabel(chat.hers.contains { !$0.seen } ? "عندها حالة جديدة" : "صورتها")
                     Button { page = .her } label: {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(Persona.name).font(.headline).foregroundStyle(Color.primary)
+                            Text(Persona.name).font(.system(.headline, design: .rounded).weight(.bold)).foregroundStyle(Color.primary)
                             if let status { Text(status).font(.caption2).foregroundStyle(chat.typing || chat.drawing != nil ? Color.accentColor : .secondary).lineLimit(1) }
                         }
                     }.accessibilityLabel("\(Persona.name)، \(status ?? "")، صفحتها")
@@ -422,11 +423,12 @@ struct Camera: UIViewControllerRepresentable {
 /// What lies behind the messages.
 struct Wall: View {
     let number: Int
-    static let names = ["بدون", "ليل", "رمل", "زهري هادي", "بحر"]
+    static let names = ["بدون", "ليل", "رمل", "زهري هادي", "بحر", "ورد: نهار وليل"]
+    @Environment(\.colorScheme) private var scheme
     private static let colors: [[Color]] = [[], [Color(red: 0.16, green: 0.17, blue: 0.32), Color(red: 0.35, green: 0.22, blue: 0.42)], [Color(red: 0.93, green: 0.86, blue: 0.75), Color(red: 0.80, green: 0.68, blue: 0.55)],
                                             [Color(red: 0.97, green: 0.82, blue: 0.85), Color(red: 0.86, green: 0.70, blue: 0.80)], [Color(red: 0.62, green: 0.82, blue: 0.87), Color(red: 0.36, green: 0.58, blue: 0.72)]]
     var body: some View {
-        if number > 0, number < Self.colors.count { LinearGradient(colors: Self.colors[number], startPoint: .top, endPoint: .bottom).opacity(0.45).ignoresSafeArea() } else { Color.clear }
+        if number == 5 { Backdrop(name: scheme == .dark ? "night" : "day") } else if number > 0, number < Self.colors.count { LinearGradient(colors: Self.colors[number], startPoint: .top, endPoint: .bottom).opacity(0.45).ignoresSafeArea() } else { Color.clear }
     }
 }
 
@@ -449,7 +451,7 @@ struct HerView: View {
                 Section {
                     VStack(spacing: 10) {
                         HerFace().frame(width: 128, height: 128).clipShape(Circle())
-                        Text(Persona.name).font(.title2.bold())
+                        Text(Persona.name).font(.system(.title2, design: .rounded).bold())
                         if let days = all["days"] as? Int, days > 0 { Text("\(days == 1 ? "أول يوم سوا" : days == 2 ? "يومين سوا" : "\(days) \(days < 11 ? "أيام" : "يوم") سوا")، \(all["messages"] as? Int ?? 0) رسالة").font(.footnote).foregroundStyle(.secondary) }
                     }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
                 }
@@ -564,7 +566,7 @@ struct Bubble: View {
     @State private var open: Sheet? = nil
     @State private var note: String? = nil
 
-    private enum Sheet: Identifiable { case photo(String), words([Message]); var id: String { if case .photo(let f) = self { return f }; return "words" } }
+    private enum Sheet: Identifiable { case photo(String), words([Message]), web(URL); var id: String { switch self { case .photo(let f): return f; case .web(let u): return u.absoluteString; case .words: return "words" } } }
 
     var body: some View {
         Group {
@@ -575,6 +577,7 @@ struct Bubble: View {
             switch what {
             case .photo(let file): PhotoView(file: file)
             case .words(let list): WordsView(list: list)
+            case .web(let url): WebPage(url: url).ignoresSafeArea()
             }
         }
         .alert(Persona.name, isPresented: Binding(get: { note != nil }, set: { if !$0 { note = nil } })) { Button("تمام") {} } message: { Text(note ?? "") }
@@ -612,7 +615,8 @@ struct Bubble: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .foregroundStyle(message.mine ? Color.white : Color.primary)
-        .background(message.mine ? Color.accentColor : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(message.mine ? Look.mine : Look.hers, in: RoundedRectangle(cornerRadius: 18))
+        .shadow(color: .black.opacity(message.mine ? 0 : 0.06), radius: 1, y: 0.5)
         .overlay(alignment: message.mine ? .bottomTrailing : .bottomLeading) {
             if let r = message.reaction { Text(r).font(.footnote).padding(4).background(.background, in: Circle()).offset(y: 12).transition(.scale) }
         }
@@ -643,7 +647,15 @@ struct Bubble: View {
             if let file = message.file { picture(file).onTapGesture { open = .photo(file) }.accessibilityLabel("صورة: \(message.about ?? "")").accessibilityAddTraits(.isButton) }
             if !message.text.isEmpty { Text(message.text) }
         case "link":
-            if let file = message.file { picture(file).onTapGesture { open = .photo(file) } }
+            if let file = message.file {
+                if message.more.isEmpty { picture(file).onTapGesture { open = .photo(file) } } else {
+                    LazyVGrid(columns: [GridItem(.fixed(118), spacing: 4), GridItem(.fixed(118))], spacing: 4) {
+                        ForEach([file] + message.more, id: \.self) { f in
+                            Color.clear.frame(width: 118, height: 118).overlay { Thumbnail(file: f, fill: true) }.clipShape(RoundedRectangle(cornerRadius: 10)).contentShape(Rectangle()).onTapGesture { open = .photo(f) }
+                        }
+                    }.frame(width: 240)
+                }
+            }
             if !message.text.isEmpty { Text(message.text) }
             if let link = message.link.flatMap(URL.init(string:)) {
                 Link(destination: link) {
@@ -654,7 +666,9 @@ struct Bubble: View {
                 }
             }
             if let song = message.preview { VoiceNote(file: song, seconds: 30) }
-            if let more = message.extraLink.flatMap(URL.init(string:)) { Link(more.absoluteString.contains("google.") ? "شوف أكثر بجوجل" : more.absoluteString.contains("youtube.") ? "دوّر عليها بيوتيوب" : "Apple Music", destination: more).font(.caption2) }
+            if let more = message.extraLink.flatMap(URL.init(string:)) {
+                if more.absoluteString.contains("google.") { Button("شوف أكثر بجوجل") { open = .web(more) }.font(.caption.bold()).buttonStyle(.borderless) } else { Link(more.absoluteString.contains("youtube.") ? "دوّر عليها بيوتيوب" : "Apple Music", destination: more).font(.caption) }
+            }
         default:
             Text(message.text).textSelection(.disabled)
         }
@@ -686,10 +700,11 @@ struct Bubble: View {
 
 struct Thumbnail: View {
     let file: String
+    var fill = false
     @State private var image: UIImage?
     var body: some View {
         ZStack {
-            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            if let image { Image(uiImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit) }
             else { Rectangle().fill(.quaternary).aspectRatio(0.8, contentMode: .fit) }
         }
         .task(id: file) {
@@ -955,16 +970,16 @@ struct SettingsView: View {
     @State private var password = ""
     @State private var export: BackupFile?
     @State private var picking = false
-    @State private var picked: Data?
+    @State private var picked: URL?
     @State private var done: String?
-    @State private var pickingUpdate = false
     @AppStorage("awake") private var awake = false
+    @AppStorage("album.ahead") private var ahead = true
+    @AppStorage("cutin") private var cutin = true
     @AppStorage("lock") private var locked = true
     @AppStorage("lock.minutes") private var minutes = 1
     @AppStorage("notice.quiet") private var quiet = false
     @AppStorage("bigring") private var bigring = false
-    @AppStorage("wall") private var wall = 0
-    @State private var updated: String?
+    @AppStorage("wall") private var wall = 5
 
     private enum Confirm: String, Identifiable { case chat, everything, model; var id: String { rawValue } }
     private enum PasswordFor: String, Identifiable { case export, restore; var id: String { rawValue } }
@@ -972,21 +987,17 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if chat.trialLeft > 0 {
-                    Section {
-                        LabeledContent("تجربة", value: "ضايل \(chat.trialText)")
-                        Button("ارجع للي قبل", role: .destructive) { chat.undoUpdate(); updated = nil }
-                    } header: { Text("تحديث شخصيتها") } footer: { Text("\(chat.updateTitle ?? "") بعد هالوقت بيتثبّت لحاله. الرجوع ما بيمسح لا رسائل ولا ذكريات.") }
-                }
                 Section {
                     toggle("رسائل صوتية منها", chat.voiceNotes, "voice")
                     toggle("صور إلها", chat.photos, "photos")
+                    if chat.photos { Toggle("بتتصور لحالها وهي فاضية", isOn: $ahead) }
                     toggle("مكالمات", chat.calls, "calls")
+                    if chat.calls { Toggle("بتسكت إذا قاطعتها بصوتك", isOn: $cutin) }
                     toggle("بتنزّل حالات", chat.statusesOn, "statuses")
                     toggle("تدوّر على الإنترنت", chat.internet, "internet")
-                } header: { Text("هي") } footer: { Text("من الإنترنت بتطلع كلمات البحث بس، ومحادثاتكم ما بتطلع.") }
+                } header: { Text("هي") } footer: { Text("من الإنترنت بتطلع كلمات البحث بس، ومحادثاتكم ما بتطلع. وبتتصور لحالها بس لما التطبيق مفتوح والتلفون بارد.") }
                 Section {
-                    NavigationLink { FilesView() } label: { LabeledContent("ملفاتها", value: missing == 0 ? "كلها جاهزة" : parts.loading ? "عم تنزل…" : "ناقص \(missing)") }
+                    NavigationLink { FilesView(remove: { confirm = .model }) } label: { LabeledContent("ملفاتها", value: missing == 0 ? "كلها جاهزة" : parts.loading ? "عم تنزل…" : "ناقص \(missing)") }
                 }
                 Section {
                     Picker("تبعتلك من حالها", selection: Binding(get: { chat.initiative == "off" ? "off" : "some" }, set: { chat.set("initiative", $0) })) {
@@ -1017,19 +1028,12 @@ struct SettingsView: View {
                     Text(done ?? "ملف واحد مشفّر فيه الذكريات والمحادثة والصور والتسجيلات. إذا نسيت كلمة سره ما حدا بيقدر يفتحه.")
                 }
                 Section {
-                    Button("حدّث شخصيتها من ملف") { pickingUpdate = true }
-                    .fileImporter(isPresented: $pickingUpdate, allowedContentTypes: [UTType(filenameExtension: "chatup") ?? .data, .json, .data]) { result in
-                        guard case .success(let url) = result else { return }
-                        let scoped = url.startAccessingSecurityScopedResource()
-                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                        do { updated = "تحدّثت: " + (try chat.update(from: Data(contentsOf: url))) } catch { updated = error.localizedDescription }
-                    }
-                    NavigationLink("قيس السرعة") { NumbersView(remove: { confirm = .model }) }
-                } footer: { Text(updated ?? "ملف التحديث بيشتغل تجربة يومين، وبتقدر ترجع عنه.") }
+                    NavigationLink("قيس السرعة") { NumbersView() }
+                }
             }
             .navigationTitle("الإعدادات").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { dismiss() } } }
-            .task { notices = await Notices.shared.allowed(); chat.checkUpdate() }
+            .task { notices = await Notices.shared.allowed() }
             .confirmationDialog(question, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible, presenting: confirm) { what in
                 Button("امسح", role: .destructive) {
                     switch what {
@@ -1048,13 +1052,14 @@ struct SettingsView: View {
             }
             .fileExporter(isPresented: Binding(get: { export != nil }, set: { if !$0 { export = nil } }), document: export, contentType: .data,
                           defaultFilename: "\(Persona.id)-backup.\(Persona.id)") { result in
-                if case .success = result { done = "انحفظت النسخة." }
+                if case .success = result { done = "انحفظت النسخة. " + counted }
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
                 guard case .success(let url) = result else { return }
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                picked = try? Data(contentsOf: url)
+                let copy = URL.temporaryDirectory.appending(path: "restore-\(Persona.id)"); try? FileManager.default.removeItem(at: copy)
+                do { try FileManager.default.copyItem(at: url, to: copy); picked = copy } catch { let why = error.localizedDescription; done = why; return }
                 password = ""
                 asking = .restore
             }
@@ -1071,7 +1076,7 @@ struct SettingsView: View {
         switch confirm {
         case .chat: return "بتنمسح كل الرسائل. الذكريات بتضل."
         case .everything: return "بتنمسح الرسائل والذكريات والإعدادات نهائيًا. إذا ما عندك نسخة احتياطية ما بترجع."
-        default: return "بينمسح عقلها ولازم تنزّله من جديد. الذكريات والمحادثة بتضل."
+        default: return "بينمسح ملف عقلها بس، ولازم تنزّله من جديد عشان ترجع تحكي. المحادثة والذكريات والصور بيضلوا."
         }
     }
 
@@ -1079,9 +1084,10 @@ struct SettingsView: View {
         do {
             if what == .export {
                 guard password.count >= 6 else { throw MindError(errorDescription: "كلمة السر قصيرة. لازم 6 خانات أو أكثر.") }
-                let data = try chat.exportBackup(password: password)
+                let made = try chat.exportBackup(password: password)
+                counted = made.missing == 0 ? "فيها \(made.pictures) صورة وتسجيل، كلهم." : "فيها \(made.pictures) صورة وتسجيل. ناقص \(made.missing) لأن ملفاتهم مش موجودة."
                 // The save window can only open after the password window is gone.
-                Task { try? await Task.sleep(for: .milliseconds(400)); export = BackupFile(data: data) }
+                Task { try? await Task.sleep(for: .milliseconds(400)); export = BackupFile(url: made.url) }
             } else if let picked {
                 try chat.importBackup(picked, password: password)
                 done = "رجعت النسخة."
@@ -1094,12 +1100,14 @@ struct SettingsView: View {
 /// Everything she has or can still get, one row each.
 struct FilesView: View {
     @EnvironmentObject private var parts: PartsStore
+    var remove: (() -> Void)? = nil
     var body: some View {
         List {
             ForEach(SetupView.about, id: \.group) { p in
                 Section { PartRow(group: p.group, what: "نزّل") } header: { Label(p.title, systemImage: p.icon) } footer: { Text(p.text) }
             }
             if let problem = parts.problem { Section { Text(problem).font(.footnote).foregroundStyle(.red) } }
+            if let remove { Section { Button("فضّي مساحة", role: .destructive, action: remove) } footer: { Text("بينمسح ملف عقلها بس (3.1 جيجا)، وبتسكت لحد ما ينزل من جديد. المحادثة والذكريات والصور بيضلوا زي ما هم.") } }
         }
         .navigationTitle("ملفاتها").navigationBarTitleDisplayMode(.inline)
     }
@@ -1108,7 +1116,6 @@ struct FilesView: View {
 struct NumbersView: View {
     @EnvironmentObject private var chat: ChatModel
     @EnvironmentObject private var store: ModelStore
-    let remove: () -> Void
     @State private var copied = false
 
     var body: some View {
@@ -1143,8 +1150,7 @@ struct NumbersView: View {
                 Section {
                     LabeledContent("النموذج", value: chat.modelName.isEmpty ? "—" : chat.modelName)
                     if case .ready(let size) = store.state { LabeledContent("الحجم", value: Device.gigabytes(size)) }
-                    Button("احذف العقل", role: .destructive, action: remove)
-                } footer: { Text("حذف العقل بيوقفها عن الحكي لحد ما ينزل من جديد (3.1 جيجا). الذكريات بتضل.") }
+                }
             }
         }
         .navigationTitle("عن التطبيق").navigationBarTitleDisplayMode(.inline)

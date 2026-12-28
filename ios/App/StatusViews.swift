@@ -9,7 +9,7 @@ struct StoryRing: View {
     var body: some View {
         HerFace().frame(width: size, height: size).clipShape(Circle())
             .padding(any ? 3 : 0)
-            .overlay { if any { Circle().strokeBorder(new ? AnyShapeStyle(LinearGradient(colors: [.pink, .orange], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(Color.secondary.opacity(0.4)), lineWidth: new ? 2.5 : 1.5) } }
+            .overlay { if any { Circle().strokeBorder(new ? AnyShapeStyle(LinearGradient(colors: [Look.rose, Color(red: 0.93, green: 0.72, blue: 0.55)], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(Color.secondary.opacity(0.4)), lineWidth: new ? 2.5 : 1.5) } }
     }
 }
 

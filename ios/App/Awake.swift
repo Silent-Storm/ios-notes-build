@@ -97,19 +97,22 @@ final class Lock: ObservableObject {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { closed = false; return } // a phone without any code has no lock to use
-        do { if try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "لتفتح محادثتكم") { closed = false; problem = nil } } catch { problem = "ما انفتح. جرّب مرة ثانية." }
+        do { if try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "لتفتح محادثتكم") { closed = false; problem = nil; ChatModel.shared.itsHim() } } catch { problem = "ما انفتح. جرّب مرة ثانية." }
     }
 }
 
 struct LockView: View {
     @EnvironmentObject private var lock: Lock
     var body: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(.secondary)
-            if lock.closed { Button("افتح") { Task { await lock.open() } }.buttonStyle(.borderedProminent) }
-            if let problem = lock.problem { Text(problem).font(.footnote).foregroundStyle(.secondary) }
+        VStack(spacing: 16) {
+            Spacer()
+            Text(Persona.name).font(.system(.largeTitle, design: .rounded).bold()).foregroundStyle(.white)
+            if lock.closed { Button("افتح") { Task { await lock.open() } }.buttonStyle(.borderedProminent).controlSize(.large).tint(Look.mine) }
+            if let problem = lock.problem { Text(problem).font(.footnote).foregroundStyle(.white.opacity(0.8)) }
+            Spacer(); Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground))
+        .background { Backdrop(name: "lock") }
+        .environment(\.colorScheme, .dark)
     }
 }

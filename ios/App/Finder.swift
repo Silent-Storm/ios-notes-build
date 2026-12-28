@@ -14,7 +14,7 @@ enum Finder {
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 12
-        c.httpAdditionalHeaders = ["User-Agent": "Room/0.5 (personal iPhone app)"]
+        c.httpAdditionalHeaders = ["User-Agent": "Room/0.5.2 (personal iPhone app)"]
         c.httpCookieAcceptPolicy = .never
         return URLSession(configuration: c)
     }()
@@ -30,6 +30,15 @@ enum Finder {
     static func load(_ url: URL) async -> Data? {
         guard url.scheme == "https", let (data, r) = try? await session.data(from: url), (r as? HTTPURLResponse)?.statusCode == 200, data.count < 15_000_000 else { return nil }
         return data
+    }
+
+    /// A fact while he waits: a few seconds, or none.
+    static func quickly(_ query: String, seconds: Double = 3.5) async -> Found? {
+        await withTaskGroup(of: Found?.self) { g in
+            g.addTask { try? await fact(query) }
+            g.addTask { try? await Task.sleep(for: .seconds(seconds)); return nil }
+            let first = await g.next() ?? nil; g.cancelAll(); return first
+        }
     }
 
     private static func get(_ base: String, _ items: [String: String]) async throws -> JSON {
@@ -54,19 +63,41 @@ enum Finder {
 
     /// Both places are asked at once. The best of each come first in turn, so "another one" is the next good one and not a repeat.
     private static func picture(_ query: String, _ seed: Int) async throws -> Found? {
-        async let a = try? openverse(query)
-        async let b = try? commons(query)
-        let one = await a ?? [], two = await b ?? []
-        var all: [Found] = []
-        for i in 0..<max(one.count, two.count) { if i < one.count { all.append(one[i]) }; if i < two.count { all.append(two[i]) } }
-        guard !all.isEmpty else {
-            let words = query.split(separator: " ")
-            return words.count > 2 ? try await picture(words.prefix(2).joined(separator: " "), seed) : nil // too exact a wish finds nothing
-        }
-        var google = URLComponents(string: "https://www.google.com/search")!
-        google.queryItems = [URLQueryItem(name: "tbm", value: "isch"), URLQueryItem(name: "q", value: query)]
+        let all = await candidates(query)
+        guard !all.isEmpty else { return nil }
         let f = all[seed % all.count]
-        return Found(kind: f.kind, title: f.title, more: "", link: f.link, source: f.source, image: f.image, extraLink: google.url!.absoluteString)
+        return Found(kind: f.kind, title: f.title, more: "", link: f.link, source: f.source, image: f.image, extraLink: google(query))
+    }
+
+    /// Up to four that really are what he asked for, to choose from. Empty when nothing is.
+    static func pictures(_ query: String, from: Int) async throws -> [Found] {
+        let all = await candidates(query); guard !all.isEmpty else { return [] }
+        let start = from % all.count
+        return (0..<min(4, all.count)).map { all[(start + $0) % all.count] }.map { Found(kind: $0.kind, title: $0.title, more: "", link: $0.link, source: $0.source, image: $0.image, extraLink: google(query)) }
+    }
+
+    private static func google(_ query: String) -> String {
+        var g = URLComponents(string: "https://www.google.com/search")!
+        g.queryItems = [URLQueryItem(name: "tbm", value: "isch"), URLQueryItem(name: "q", value: query)]
+        return g.url!.absoluteString
+    }
+
+    /// The best of both places in turn. One that shares no word with the wish is left out: rather nothing than something else.
+    private static func candidates(_ query: String) async -> [Found] {
+        func fits(_ f: Found, _ q: String) -> Bool {
+            let words = q.lowercased().split(separator: " ").filter { $0.count > 3 }.map { String($0.prefix(5)) }, about = (f.title + " " + f.more).lowercased()
+            return words.isEmpty || words.contains { about.contains($0) }
+        }
+        var tries = [query]; let words = query.split(separator: " "); if words.count > 2 { tries.append(words.prefix(2).joined(separator: " ")) } // too exact a wish finds nothing
+        for q in tries {
+            async let a = try? openverse(q)
+            async let b = try? commons(q)
+            let one = (await a ?? []).filter { fits($0, q) }, two = (await b ?? []).filter { fits($0, q) }
+            var all: [Found] = []
+            for i in 0..<max(one.count, two.count) { if i < one.count { all.append(one[i]) }; if i < two.count { all.append(two[i]) } }
+            if !all.isEmpty { return all }
+        }
+        return []
     }
 
     private static func commons(_ query: String) async throws -> [Found] {
@@ -87,7 +118,8 @@ enum Finder {
         let r = try await get("https://api.openverse.org/v1/images/", ["q": query, "page_size": "20", "category": "photograph", "mature": "false"])
         return (r["results"] as? [JSON] ?? []).compactMap { p -> Found? in
             guard let thumb = p["thumbnail"] as? String, let link = p["foreign_landing_url"] as? String, p["mature"] as? Bool != true, (p["width"] as? Int ?? 0) >= 800 else { return nil }
-            return Found(kind: "picture", title: p["title"] as? String ?? query, more: "", link: link, source: p["source"] as? String ?? "Openverse", image: URL(string: thumb), extraLink: nil)
+            let tags = (p["tags"] as? [JSON] ?? []).compactMap { $0["name"] as? String }.joined(separator: " ")
+            return Found(kind: "picture", title: p["title"] as? String ?? query, more: tags, link: link, source: p["source"] as? String ?? "Openverse", image: URL(string: thumb), extraLink: nil)
         }
     }
 
