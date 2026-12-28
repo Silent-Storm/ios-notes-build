@@ -2,7 +2,7 @@
 import AppKit
 import Vision
 for f in CommandLine.arguments.dropFirst().sorted() {
-    guard let d = NSImage(contentsOfFile: f), let all = d.cgImage(forProposedRect: nil, context: nil, hints: nil), let im = all.cropping(to: CGRect(x: 512, y: 0, width: 512, height: 640)) else { continue }
+    guard let d = NSImage(contentsOfFile: f), let all = d.cgImage(forProposedRect: nil, context: nil, hints: nil), let im = all.cropping(to: CGRect(x: 0, y: 0, width: 512, height: 640)) else { continue }
     let w = 512.0, h = 640.0
     var views = [CGRect(x: 0, y: 0, width: w, height: h)]
     for x in [0, w / 4, w / 2] { for y in [0, h / 4, h / 2] { views.append(CGRect(x: x, y: y, width: w / 2, height: h / 2)) } }
