@@ -9,7 +9,11 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
     /// What she wrote stays off the locked screen when he wants it that way.
     static var quiet: Bool { UserDefaults.standard.bool(forKey: "notice.quiet") }
 
-    func start() { center.delegate = self; Ring.prepare() }
+    func start() {
+        center.delegate = self; Ring.prepare()
+        let answer = UNTextInputNotificationAction(identifier: "answer", title: "ردّ", options: [.authenticationRequired], textInputButtonTitle: "ابعت", textInputPlaceholder: "رسالة")
+        center.setNotificationCategories([UNNotificationCategory(identifier: "talk", actions: [answer], intentIdentifiers: [], options: [])])
+    }
 
     func askOnce() {
         center.getNotificationSettings { settings in
@@ -30,7 +34,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
         content.title = Persona.name
         content.body = call ? text : Self.quiet ? "رسالة جديدة" : text
         content.sound = call ? UNNotificationSound(named: UNNotificationSoundName(Ring.file)) : .default
-        if call { content.userInfo = ["call": id] }
+        if call { content.userInfo = ["call": id] } else { content.categoryIdentifier = "talk" }
         content.threadIdentifier = "room"
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
         center.add(UNNotificationRequest(identifier: "m\(id)", content: content, trigger: trigger))
@@ -54,8 +58,12 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
     // Her call arrives as a notification; touching it opens the call screen.
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler done: @escaping () -> Void) {
+        if let written = (response as? UNTextInputNotificationResponse)?.userText {
+            Task { @MainActor in ChatModel.shared.fromNotice(written); done() }
+            return
+        }
         if response.notification.request.content.userInfo["call"] != nil {
-            Task { @MainActor in CallModel.shared.ring() }
+            Task { @MainActor in CallModel.shared.ring(logged: true) }
         }
         done()
     }

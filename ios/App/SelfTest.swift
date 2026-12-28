@@ -82,6 +82,18 @@ enum SelfTest {
         if let made = try? ChatModel.shared.exportBackup(password: "123456") { check("backup", (try? Backup.open(made, password: "123456")) != nil && (try? Backup.open(made, password: "654321")) == nil) } else { check("backup", false) }
         check("ears words", Ears.real("ترجمة نانسي قنقر").isEmpty && Ears.real(" كيفك اليوم؟") == "كيفك اليوم؟")
         check("mind", (try? Mind.shared.call("settings")) != nil)
+        // An appointment caught from the talk, and gone again with its message. An update file tried and taken back.
+        if let h = try? Mind.shared.call("heard", ["text": "بكرا عندي اجتماع الساعة 10"]), let id = h["id"] as? Int {
+            let caught = (h["planned"] as? [JSON])?.count == 2
+            let dropped = ((try? Mind.shared.call("delete_message", ["id": id]))?["dropped"] as? [Any])?.count == 2
+            check("appointment", caught && dropped)
+        } else { check("appointment", false) }
+        do {
+            _ = try ChatModel.shared.update(from: Data(#"{"format":"character-update","version":900,"needs":6,"title":"تجربة"}"#.utf8))
+            let on = ChatModel.shared.trialLeft > 170_000; ChatModel.shared.undoUpdate()
+            check("two days' trial", on && ChatModel.shared.trialLeft == 0 && ChatModel.shared.updateTitle == nil)
+        } catch { check("two days' trial", false, error.localizedDescription) }
+        ChatModel.shared.draft = "لسا ما خلصت"; check("unsent words", ChatModel.shared.draft == "لسا ما خلصت"); ChatModel.shared.draft = ""
         print("SELFTEST DONE \(bad) failed")
         exit(bad == 0 ? 0 : 1)
     }
@@ -113,6 +125,11 @@ enum Demo {
         if let name = try? Media.save(picture: picture) { _ = say(false, "شوف هاي", 500, ["media": "link", "file": name, "extra": ["title": "أغنية هادية", "source": "Apple Music", "link": "https://music.apple.com", "extra_link": "https://www.youtube.com/results?search_query=x"]]) }
         _ = say(true, "حلوة", 700, ["reply_to": a ?? 0]); _ = say(true, "شو بتعملي", 3000)
         _ = try? mind.call("seen")
+        _ = say(true, "بكرا عندي امتحان ثاني الساعة 10", 3100); _ = try? mind.call("heard", ["text": "بكرا عندي امتحان ثاني الساعة 10"]); _ = say(false, "عشرة؟ ماشي. لا تسهر الليلة", 3990)
+        if let name = try? Media.save(picture: picture) { for i in 0..<4 { _ = try? mind.call("album_add", ["file": name, "about": "قهوة", "tag": i == 0 ? "night" : "cafe"]) } }
+        _ = try? mind.call("status_tick"); _ = try? mind.call("status_add", ["text": "يوم طويل"])
+        ChatModel.shared.loadStatuses()
+        if page == "hint" { ChatModel.shared.hint = Hint(text: "عشان تتصور بدها ملفات الصور، مرة وحدة.", fix: .part("photos")) }
         ChatModel.shared.refresh()
     }
 }

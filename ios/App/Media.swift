@@ -161,7 +161,7 @@ final class Recorder: ObservableObject {
 
     func start() async -> Bool {
         guard began == nil else { return false }
-        guard await AVAudioApplication.requestRecordPermission() else { ChatModel.shared.problem = "اسمح للمايكروفون من إعدادات الآيفون."; return false }
+        guard await AVAudioApplication.requestRecordPermission() else { ChatModel.shared.hint = Hint(text: "بدنا إذن المايكروفون من إعدادات الآيفون.", fix: .phone); return false }
         Speaker.shared.stop()
         do {
             try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])

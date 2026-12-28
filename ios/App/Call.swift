@@ -25,9 +25,10 @@ final class CallModel: ObservableObject {
     private var heldAt: Date?
     private var fillers: [[Float]] = []
     private var queued = 0.0, startedAt = Date.distantPast // seconds of sound handed to the player, and since when
-    private var interrupted = false
+    private var interrupted = false, hummed = false
 
-    func ring() {
+    /// `logged`: the call already stands in the chat, because it was planned there.
+    func ring(logged: Bool = false) {
         guard state == .none else { return }
         guard PartsStore.shared.ready("calls") else { return }
         state = .ringing
@@ -38,13 +39,14 @@ final class CallModel: ObservableObject {
             guard !Task.isCancelled, let self, self.state == .ringing else { return }
             self.work = nil
             self.hangUp()
+            ChatModel.shared.missedCall(logged: logged)
         }
     }
     private var hers = false
 
     func dial() {
         guard PartsStore.shared.ready("calls") else {
-            ChatModel.shared.problem = "للمكالمات لازم تنزّل ملف (0.6 جيجا) مرة وحدة: الإعدادات، بعدين «الصور والمكالمات»."
+            ChatModel.shared.hint = Hint(text: "عشان تحكوا صوت بدها ملف السمع، مرة وحدة.", fix: .part("calls"))
             return
         }
         answer()
@@ -126,7 +128,7 @@ final class CallModel: ObservableObject {
         guard await Ears.shared.open(PartsStore.files.first { $0.key == "ears" }!.url) else { fail("ملف المكالمات خربان. احذفه من الإعدادات ونزّله من جديد."); return }
         guard !Task.isCancelled else { return }
         await ChatModel.shared.callWarm() // the conversation is read while it rings
-        if fillers.isEmpty { for t in ["ممم", "ممم، استنى أفكر"] { if let s = try? await Voice.shared.say(t) { fillers.append(s) } } }
+        if fillers.isEmpty { for t in ["ممم"] { if let s = try? await Voice.shared.say(t) { fillers.append(s) } } }
         guard !Task.isCancelled else { return }
         Ring.shared.stop()
         do { try startAudio(); watch() } catch { fail("المايكروفون ما اشتغل: \(error.localizedDescription)"); return }
@@ -160,12 +162,12 @@ final class CallModel: ObservableObject {
             let heard = Date().timeIntervalSince(t0), t1 = Date()
             var first: Double?
             queued = 0
-            // When it takes her a moment she says so, like anyone on the phone.
-            let deep = ChatModel.shared.needsThought(words)
+            // Only when it really takes long she says so, like anyone on the phone, and not twice in a row.
             let hum = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(deep ? 500 : 1600))
-                guard !Task.isCancelled, let self, self.state == .thinking, !self.interrupted, let filler = deep ? self.fillers.last : self.fillers.first else { return }
-                self.enqueue(filler)
+                try? await Task.sleep(for: .milliseconds(2600))
+                guard !Task.isCancelled, let self, self.state == .thinking, !self.interrupted, !self.hummed, !self.fillers.isEmpty else { return }
+                self.hummed = true
+                self.enqueue(self.fillers[0])
             }
             // Each sentence is spoken as soon as it is ready, while she still thinks about the next.
             let (lines, feed) = AsyncStream<String>.makeStream()
@@ -176,6 +178,7 @@ final class CallModel: ObservableObject {
                 let t2 = Date()
                 guard let sound = try? await Voice.shared.say(line), !Task.isCancelled, !interrupted else { continue }
                 hum.cancel()
+                if first == nil || Date().timeIntervalSince(t1) < 2.6 { hummed = false }
                 times = (heard, first ?? 0, Date().timeIntervalSince(t2))
                 state = .speaking
                 enqueue(sound)

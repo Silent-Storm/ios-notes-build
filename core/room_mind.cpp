@@ -1026,7 +1026,7 @@ struct room_mind {
             const bool tiny = x["l"] == "قصير"; // "طيب" alone is one thing, "طيب شو أحكيلهم" is another
             const bool third = says(text, {"شكلها", "شكله", "شكلهم"}); // "she looks hungry" is not "I am hungry"
             for (auto & u : x["u"]) { if (third && !says(u, {"شكلها", "شكله", "شكلهم"})) continue; if (weighty(u).size() == 1 && weighty(lines.empty() ? text : lines.back()).size() > 1) continue; // one shared word does not make it the same story
-                if (tiny && plain(lines.empty() ? text : lines.back()) != plain(u)) continue; best = std::max(best, close(text, u)); for (auto & l : lines) best = std::max(best, close(l, u) * (l == lines.back() ? 0.97 : 0.8)); }
+                if (tiny && plain(lines.empty() ? text : lines.back()) != plain(u)) continue; if (plain(text) == plain(u)) best = 1.05; best = std::max(best, close(text, u)); for (auto & l : lines) best = std::max(best, close(l, u) * (l == lines.back() ? 0.97 : 0.8)); }
             if (best < 0.55) continue; // half alike is another story, and a wrong example is worse than none
             bool said = false, all_said = true; { string l; /* "الحمدلله عالسلامة" may come again, a whole thought may not */ for (char c : x["r"].get<string>() + "\n") if (c == '\n') { if (!trim(l).empty()) { const bool was = lately.count(plain(l)) > 0; said |= was && words(l).size() >= 4; all_said &= was; } l.clear(); } else l += c; } said |= all_said;
             if (!said) v.push_back({best, x});
@@ -1148,7 +1148,7 @@ struct room_mind {
         if (says(t, {"يا ويلي"}) && !hurting(his)) v -= 1.5;
         const size_t most = most_words(his); if (w.size() > most) v -= 0.12 * (double) (w.size() - most);
         if (w.size() < 2 && words(his).size() >= 4) v -= 1.5;
-        for (auto & x : w) { static const std::set<string> strange = {"مو", "الحين", "بدو", "ايش", "ليك", "هيدا", "منيحه؟", "كيفكم", "انتم", "نحن", "انتي", "حبيبتي", "سوف", "الذي", "التي", "لماذا", "جدا", "حقا", "عنجد", "ازا", "ياعمي"}; if (strange.count(x)) v -= 1.4; }
+        for (auto & x : w) { static const std::set<string> strange = {"مو", "الحين", "بدو", "ايش", "ليك", "هيدا", "منيحه؟", "كيفكم", "انتم", "نحن", "انتي", "حبيبتي", "زلمه", "عفوا", "سوف", "الذي", "التي", "لماذا", "جدا", "حقا", "عنجد", "ازا", "ياعمي"}; if (strange.count(x)) v -= 1.4; }
         // What he says in the examples has not happened to her.
         for (auto & x : tune().value("samples", json::array())) { const string u = x[0]; if (words(u).size() >= 3 && !greeting(u)) for (auto & l : sentences(t)) if (close(l, u) >= 0.7) { v -= 4; break; } }
         if (says(t, {"تصبح على خير", "نام مرتاح", "نام منيح", "تصبحي على خير"}) && !says(lately, {"انام", "نعسان", "نوم", "تصبح*", "نمت", "تعبان"})) v -= 5;
@@ -1181,7 +1181,7 @@ struct room_mind {
             if (says(t, {"صباح الخير", "صباح النور", "صباحو"}) != (kind == "morning")) v -= kind == "morning" ? 0.3 : 4;
             if (says(t, {"تصبح على خير", "ليش ما رديت", "ليش ما بترد", "ما رديت علي"})) v -= 4;
             if (says(t, {"انتي", "حبيبتي", "يا عمي", "غبي", "يا غبي", "حمار"})) v -= 6;
-            { bool echo = false, twice = false; const auto parts_ = sentences(t); for (auto & l : parts_) for (auto & r : run("SELECT text FROM message WHERE mine=1 AND at<=? ORDER BY id DESC LIMIT 6", {now})) echo |= words(l).size() >= 2 && close(l, r["text"]) >= 0.75; for (size_t i = 1; i < parts_.size(); ++i) twice |= plain(parts_[i]) == plain(parts_[i - 1]); if (echo || twice) v -= 4; }
+            { bool echo = false, twice = false; const auto parts_ = sentences(t); for (auto & l : parts_) for (auto & r : run("SELECT text FROM message WHERE mine=1 AND at<=? ORDER BY id DESC LIMIT 6", {now})) echo |= words(l).size() >= 2 && close(l, r["text"]) >= 0.75; for (auto & l : parts_) for (auto & r : run("SELECT text FROM message WHERE mine=0 AND at<=? ORDER BY id DESC LIMIT 12", {now})) echo |= words(l).size() >= 2 && plain(l) == plain(r["text"]); for (size_t i = 1; i < parts_.size(); ++i) twice |= plain(parts_[i]) == plain(parts_[i - 1]); if (echo || twice) v -= 4; }
             if (v > top) { top = v; best = t; }
         }
         const bool own = !best.empty();
@@ -1474,7 +1474,7 @@ struct room_mind {
         static const std::map<string, string> own = {{"هلأ", "هسا"}, {"هلق", "هسا"}, {"هلئ", "هسا"}, {"هلّأ", "هسا"}, {"شي", "إشي"}, {"هالشي", "هالإشي"}, {"إيش", "شو"}, {"ايش", "شو"}, {"كتير", "كثير"}, {"الآن", "هسا"}, {"أيضاً", "كمان"}, {"أيضًا", "كمان"},
             {"أريد", "بدي"}, {"ماذا", "شو"}, {"لماذا", "ليش"}, {"منشان", "عشان"}, {"مشان", "عشان"}, {"فيني", "بقدر"}, {"مو", "مش"}, {"الحين", "هسا"}, {"إيه", "آه"}, {"بدو", "بده"}, {"شيء", "إشي"}, {"كلشي", "كل إشي"}, {"عنجد", "عن جد"}, {"أيش", "شو"}, {"ليك", "شوف"}, {"هلا؟", "هسا؟"}, {"بدنا نعمل", "بدنا نعمل"},
             // He is a man: what she says to him in the feminine is a slip.
-            {"تشيلي", "تشيل"}, {"ركزي", "ركز"}, {"خليكي", "خليك"}, {"لا تشيليها", "لا تشيلها"}, {"ناطرة", "مستنية"}, {"خبريني", "خبرني"}, {"قوليلي", "قوللي"}, {"قولي", "قوللي"}, {"اسمعي", "اسمع"}, {"شوفي", "شوف"}, {"بتعرفي", "بتعرف"}, {"بتفكري", "بتفكر"}, {"بتذكري", "بتذكر"}, {"بتذكريه", "بتذكره"}, {"تسمعيها", "تسمعها"}, {"تسمعي", "تسمع"}, {"تعملي", "تعمل"}, {"تشوفي", "تشوف"}, {"تحكي", "تحكي"}, {"روحي،", "روح،"}, {"إنتي", "إنت"}, {"عليكي", "عليك"}, {"كتير", "كثير"}, {"تانية", "ثانية"}, {"دايماً", "دايمًا"}, {"بتسوي", "بتعمل"}, {"زين", "منيح"}, {"اتصلي", "اتصل"}, {"تتحملي", "تتحمل"}, {"قولوله", "قوله"}, {"اسأليه", "اسأله"}, {"اسأليها", "اسألها"}, {"خذي", "خذ"}, {"ارتاحي", "ارتاح"}, {"بتعملي", "بتعمل"}, {"بتحبي", "بتحب"}, {"بتحسي", "بتحس"}, {"جربي", "جرّب"}, {"انسي", "انسى"}, {"تخافي", "تخاف"}, {"تقلقي", "تقلق"}, {"تزعلي", "تزعل"}, {"تنسي", "تنسى"}, {"ابعتيلي", "ابعتلي"}, {"صوريلي", "صوّرلي"}, {"شجاعة", "قدها"}, {"لسه", "لسا"}, {"قالك", "حكالك"}, {"تعملو", "تعمل"}, {"هيدا", "هاد"}, {"هيدي", "هاي"}};
+            {"تشيلي", "تشيل"}, {"ركزي", "ركز"}, {"خليكي", "خليك"}, {"لا تشيليها", "لا تشيلها"}, {"ناطرة", "مستنية"}, {"خبريني", "خبرني"}, {"قوليلي", "قوللي"}, {"قولي", "قوللي"}, {"اسمعي", "اسمع"}, {"شوفي", "شوف"}, {"بتعرفي", "بتعرف"}, {"بتفكري", "بتفكر"}, {"بتذكري", "بتذكر"}, {"بتذكريه", "بتذكره"}, {"تسمعيها", "تسمعها"}, {"تسمعي", "تسمع"}, {"تعملي", "تعمل"}, {"تشوفي", "تشوف"}, {"تحكي", "تحكي"}, {"روحي،", "روح،"}, {"إنتي", "إنت"}, {"عليكي", "عليك"}, {"كتير", "كثير"}, {"تانية", "ثانية"}, {"دايماً", "دايمًا"}, {"بتسوي", "بتعمل"}, {"زين", "منيح"}, {"تعرفي", "تعرف"}, {"بهي", "بهاي"}, {"فوراً", "هسا"}, {"فورًا", "هسا"}, {"اتصلي", "اتصل"}, {"تتحملي", "تتحمل"}, {"قولوله", "قوله"}, {"اسأليه", "اسأله"}, {"اسأليها", "اسألها"}, {"خذي", "خذ"}, {"ارتاحي", "ارتاح"}, {"بتعملي", "بتعمل"}, {"بتحبي", "بتحب"}, {"بتحسي", "بتحس"}, {"جربي", "جرّب"}, {"انسي", "انسى"}, {"تخافي", "تخاف"}, {"تقلقي", "تقلق"}, {"تزعلي", "تزعل"}, {"تنسي", "تنسى"}, {"ابعتيلي", "ابعتلي"}, {"صوريلي", "صوّرلي"}, {"شجاعة", "قدها"}, {"لسه", "لسا"}, {"قالك", "حكالك"}, {"تعملو", "تعمل"}, {"هيدا", "هاد"}, {"هيدي", "هاي"}};
         string o, w;
         string before; // "بين إيش وإيش" stays; only a question that begins with it is a neighbour's
         auto put = [&] { auto f = own.find(w); const bool kept = (w == "إيش" || w == "ايش") && (before == "من" || before == "بين" || before == "عن" || before == "على" || before == "موعد" || before == "متل" || before == "زي"); o += w == "هلا" && !before.empty() && before != "يا" && before != "هلا" ? string("هسا") : f == own.end() || kept ? w : f->second; if (!w.empty()) before = w; w.clear(); };
@@ -1484,6 +1484,7 @@ struct room_mind {
         }
         put();
         o = replaced(replaced(replaced(o, "قال لك", "حكالك"), "قال إلك", "حكالك"), "إيش إيش", "إيش");
+        o = replaced(replaced(replaced(o, "خليك جاهزة", "خليك جاهز"), "إنتِ عارفة", "إنت عارف"), "إنتي عارفة", "إنت عارف");
         // "عم فكر", "عم أحاول" is how the neighbours say it; here it is "بفكر", "بحاول".
         for (const char * am : {" عم ", "\nعم ", " وعم "}) for (size_t at = 0; (at = (" " + o).find(am, at)) != string::npos;) {
             string pre = (" " + o).substr(0, at + 1) + (strstr(am, "وعم") ? "و" : ""), post = (" " + o).substr(at + strlen(am));

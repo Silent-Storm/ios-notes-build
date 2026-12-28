@@ -105,6 +105,7 @@ final class BigRing: NSObject, CXProviderDelegate {
             try? await Task.sleep(for: .seconds(35))
             guard !Task.isCancelled else { return }
             self?.finish(.unanswered)
+            ChatModel.shared.missedCall(logged: false)
         }
         return true
     }

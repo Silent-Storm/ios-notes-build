@@ -18,6 +18,10 @@ final class Awake {
         return Self.wanted && (Device.battery ?? 100) >= 30 && !p.isLowPowerModeEnabled && p.thermalState != .serious && p.thermalState != .critical
     }
 
+    /// She will be able to finish her answer after he has left.
+    var possible: Bool { allowed }
+    var working: Bool { work != nil }
+
     func start(_ file: URL) {
         guard work == nil, allowed, let sound = Self.silence() else { return }
         do {
@@ -68,8 +72,8 @@ final class Lock: ObservableObject {
 
     static var wanted: Bool { UserDefaults.standard.object(forKey: "lock") as? Bool ?? true }
 
-    /// Minutes away from the app before it locks again. 0 locks at once.
-    static var patience: Int { UserDefaults.standard.integer(forKey: "lock.minutes") }
+    /// Minutes away from the app before it locks again. 0 locks at once; one minute unless he chose otherwise.
+    static var patience: Int { UserDefaults.standard.object(forKey: "lock.minutes") as? Int ?? 1 }
     private var left: Date?
 
     func close() {

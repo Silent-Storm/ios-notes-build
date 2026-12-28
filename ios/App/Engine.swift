@@ -60,6 +60,29 @@ final class Engine: @unchecked Sendable {
         }
     }
 
+    /// Several answers side by side. The conversation stays as it was; what she sends comes back with the next history.
+    func drafts(to text: String, system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)], heats: [Float]) async -> (stats: ReplyStats, texts: [String]) {
+        await withCheckedContinuation { (done: CheckedContinuation<(stats: ReplyStats, texts: [String]), Never>) in
+            queue.async {
+                var stats = room_stats()
+                guard let handle = self.handle else { done.resume(returning: (ReplyStats(status: ROOM_ERROR, raw: stats), [])); return }
+                Self.withPairs(samples) { room_set_samples(handle, $0, $1, $2) }
+                room_set_system(handle, system)
+                Self.withPairs(turns) { room_set_history(handle, $0, $1, $2) }
+                let pages = Pages(heats.count), box = Unmanaged.passRetained(pages)
+                let status = room_drafts(handle, text, heats, Int32(heats.count), Self.sort, box.toOpaque(), &stats)
+                box.release()
+                done.resume(returning: (ReplyStats(status: status, raw: stats), pages.texts))
+            }
+        }
+    }
+
+    private final class Pages { var texts: [String]; init(_ n: Int) { texts = Array(repeating: "", count: n) } }
+    private static let sort: room_draft_cb = { which, piece, user in
+        guard let piece, let user else { return }
+        Unmanaged<Pages>.fromOpaque(user).takeUnretainedValue().texts[Int(which)] += String(cString: piece)
+    }
+
     /// Reads the conversation in advance, so the first answer of a call starts at once.
     func warm(system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)]) async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in

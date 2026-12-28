@@ -97,5 +97,5 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           ID=$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1)
-          for p in chat her settings wall; do xcrun simctl terminate $ID com.silentstorm.room 2>/dev/null || true; xcrun simctl launch $ID com.silentstorm.room -demo $p; sleep 6; xcrun simctl io $ID screenshot screen-$p.png; done
+          for p in chat her settings wall status memories setup hint files; do xcrun simctl terminate $ID com.silentstorm.room 2>/dev/null || true; xcrun simctl launch $ID com.silentstorm.room -demo $p; sleep 6; xcrun simctl io $ID screenshot screen-$p.png; done
           gh release upload "build-${{ github.run_number }}" screen-*.png -R "$GITHUB_REPOSITORY" --clobber

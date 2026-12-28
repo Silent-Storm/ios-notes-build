@@ -2,6 +2,8 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension Notification.Name { static let keepDraft = Notification.Name("keep.draft") }
+
 struct RootView: View {
     @EnvironmentObject private var store: ModelStore
     @EnvironmentObject private var chat: ChatModel
@@ -21,14 +23,11 @@ struct RootView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if store.isReady || Demo.page != nil { ChatView() } else { SetupView() }
+                if store.isReady || (Demo.page != nil && Demo.page != "setup") { ChatView() } else { SetupView() }
             }
             .navigationTitle(Persona.name)
             .navigationBarTitleDisplayMode(.inline)
         }
-        .alert(Persona.name, isPresented: Binding(get: { chat.problem != nil }, set: { if !$0 { chat.problem = nil } })) {
-            Button("تمام") {}
-        } message: { Text(chat.problem ?? "") }
         .fullScreenCover(isPresented: Binding(get: { call.state != .none }, set: { if !$0 { call.hangUp() } })) { CallView() }
         .task(id: store.isReady) {
             if store.isReady { await chat.open(store.file) }
@@ -37,9 +36,10 @@ struct RootView: View {
         .alert("تحديث \(Persona.name)", isPresented: Binding(get: { update != nil }, set: { if !$0 { update = nil } }), presenting: update) { data in
             Button("حدّث") { do { done = "تحدّثت: " + (try chat.update(from: data)) } catch { done = error.localizedDescription } }
             Button("إلغاء", role: .cancel) {}
-        } message: { _ in Text("بتتغيّر شخصيتها وأسلوبها حسب الملف. رسائلكم وذكرياتها بتضل زي ما هي. افتح بس ملفات إنت بتعرف مصدرها.") }
+        } message: { _ in Text("تجربة يومين: بتتغيّر شخصيتها وأسلوبها حسب الملف، وبأي وقت بترجّعها من الإعدادات زي ما كانت. إذا ما رجعت بيتثبّت لحاله. رسائلكم وذكرياتها ما بتتغيّر. افتح بس ملفات إنت بتعرف مصدرها.") }
         .alert("تحديث \(Persona.name)", isPresented: Binding(get: { done != nil }, set: { if !$0 { done = nil } })) { Button("تمام") {} } message: { Text(done ?? "") }
         .onChange(of: scene) { _, now in
+            if now != .active { NotificationCenter.default.post(name: .keepDraft, object: nil) }
             if now == .background { call.hold(); Speaker.shared.stop(); chat.wentAway(); lock.close() }
             if now == .active { lock.back(); chat.becameActive(); call.resume(); Task { await lock.open() } }
         }
@@ -48,42 +48,85 @@ struct RootView: View {
     }
 }
 
+/// The first day: everything she can need, in one place, with what each of it opens. Only her brain is a must.
 struct SetupView: View {
     @EnvironmentObject private var store: ModelStore
+    @EnvironmentObject private var parts: PartsStore
     @State private var picking = false
+    @State private var wanted: Set<String> = ["calls", "eyes"]
+    @AppStorage("setup.wanted") private var kept = ""
+
+    static let about: [(group: String, icon: String, title: String, text: String)] = [
+        ("calls", "ear", "سمعها", "مكالمات بينكم، وبتسمع تسجيلاتك"),
+        ("eyes", "eye", "عيونها", "بتشوف صورك وبتقرأ اللي عليها"),
+        ("photos", "camera", "كاميرتها", "بتتصور وبتبعتلك، وبتنزّل صور بحالتها")]
+
+    private var total: UInt64 { 3_110_000_000 + UInt64(wanted.map { parts.size($0) }.reduce(0, +)) }
 
     var body: some View {
-        VStack(spacing: 20) {
-            Spacer()
-            Text("أول مرة لازم عقل").font(.title2.bold())
-            Text("ملف واحد حجمه تقريبًا 3.1 جيجا. بينزل مرة وحدة، وبعدها كل إشي بيشتغل بدون إنترنت.")
-                .multilineTextAlignment(.center).foregroundStyle(.secondary)
-
-            switch store.state {
-            case .downloading(let received, let total):
-                ProgressView(value: min(Double(received), Double(total)), total: Double(max(total, 1)))
-                Text("\(Device.gigabytes(UInt64(max(received, 0)))) من \(Device.gigabytes(UInt64(max(total, 0))))")
-                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                Button("إيقاف مؤقت") { store.pause() }.buttonStyle(.bordered)
-            case .copying:
-                ProgressView("عم بنسخ الملف…")
-            default:
-                Button { store.download() } label: {
-                    Text(store.canResume ? "كمّل التنزيل" : "تنزيل (الأفضل Wi‑Fi)").frame(maxWidth: .infinity)
+        ScrollView {
+            VStack(spacing: 18) {
+                HerFace().frame(width: 110, height: 110).clipShape(Circle()).padding(.top, 24)
+                Text("خطوة وحدة وبنحكي").font(.title2.bold())
+                Text("كل إشي بيشتغل على تلفونك، عشان هيك بدها ملفات. بتنزل مرة وحدة، وبعدها بدون إنترنت.").multilineTextAlignment(.center).foregroundStyle(.secondary)
+                switch store.state {
+                case .downloading(let received, let total): loading(received, total)
+                case .copying: ProgressView("عم بنسخ الملف…")
+                default: choice
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                Button("عندي الملف على الجهاز") { picking = true }
+                if let problem = store.problem ?? parts.problem { Text(problem).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center) }
             }
-            if let problem = store.problem {
-                Text(problem).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
-            }
-            Spacer()
+            .padding(24).frame(maxWidth: 520).frame(maxWidth: .infinity)
         }
-        .padding(24)
-        .frame(maxWidth: 520)
         .fileImporter(isPresented: $picking, allowedContentTypes: [UTType(filenameExtension: "gguf") ?? .data, .data]) { result in
             if case .success(let url) = result { store.importModel(from: url) }
         }
+    }
+
+    private var choice: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 0) {
+                row("brain.head.profile", "عقلها", "بدونه ما بنقدر نبلّش", 3_110_000_000) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary) }
+                ForEach(Self.about, id: \.group) { p in
+                    Divider()
+                    let on = wanted.contains(p.group), ready = parts.ready(p.group)
+                    Button { if on { wanted.remove(p.group) } else { wanted.insert(p.group) } } label: {
+                        row(p.icon, p.title, p.text, UInt64(parts.size(p.group))) { Image(systemName: ready || on ? "checkmark.circle.fill" : "circle").foregroundStyle(ready ? Color.secondary : on ? Color.accentColor : .secondary) }
+                    }.buttonStyle(.plain).disabled(ready).accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 14).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+            Button {
+                kept = wanted.sorted().joined(separator: ",")
+                store.download()
+                for g in wanted where !parts.ready(g) { parts.download(g) }
+            } label: { Text(store.canResume ? "كمّل التنزيل" : "نزّل (\(Device.gigabytes(total)))").frame(maxWidth: .infinity) }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+            Text("الأفضل Wi‑Fi. اللي ما بتختاره هسا بتنزّله بعدين من الإعدادات.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button("عندي ملف عقلها على الجهاز") { picking = true }.font(.footnote)
+        }
+    }
+
+    private func loading(_ received: Int64, _ total: Int64) -> some View {
+        VStack(spacing: 14) {
+            ProgressView(value: min(Double(received), Double(total)), total: Double(max(total, 1)))
+            Text("عقلها: \(Device.gigabytes(UInt64(max(received, 0)))) من \(Device.gigabytes(UInt64(max(total, 0))))").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+            ForEach(Self.about, id: \.group) { p in
+                if case .downloading(let x) = parts.states[p.group] ?? .missing { HStack { Text(p.title).font(.footnote); ProgressView(value: x); Text("\(Int(x * 100))%").font(.footnote.monospacedDigit()) }.foregroundStyle(.secondary) }
+            }
+            Text("أول ما يخلص عقلها بتقدر تحكي معها، والباقي بكمّل لحاله.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button("إيقاف مؤقت") { store.pause() }.buttonStyle(.bordered)
+        }
+    }
+
+    private func row<T: View>(_ icon: String, _ title: String, _ text: String, _ size: UInt64, @ViewBuilder _ end: () -> T) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) { Text(title).bold(); Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading) }
+            Spacer()
+            Text(Device.gigabytes(size)).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+            end().font(.title3)
+        }.padding(.vertical, 12).contentShape(Rectangle())
     }
 }
 
@@ -102,10 +145,12 @@ struct ChatView: View {
     @State private var camera = false
     @State private var slide: CGFloat = 0
     @State private var held = false
+    @State private var fixed = false          // the recording goes on without his finger
+    @State private var showing: Bool = false  // her statuses
     @ObservedObject private var recorder = Recorder.shared
     @AppStorage("wall") private var wall = 0
 
-    private enum Page: String, Identifiable { case memories, settings, her; var id: String { rawValue } }
+    private enum Page: String, Identifiable { case memories, settings, her, search, files; var id: String { rawValue } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -113,7 +158,6 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 2) {
-                        if chat.messages.isEmpty { hint }
                         ForEach(Array(chat.messages.enumerated()), id: \.element.id) { i, message in
                             if i == 0 || !Calendar.current.isDate(message.time, inSameDayAs: chat.messages[i - 1].time) {
                                 Text(message.time, format: .dateTime.weekday(.wide).day().month())
@@ -129,6 +173,7 @@ struct ChatView: View {
                             }
                         }
                         if chat.typing { TypingBubble().transition(.opacity) }
+                        if let hint = chat.hint { HintRow(hint: hint) { page = .files }.transition(.opacity) }
                         Color.clear.frame(height: 1).id("end").onAppear { atEnd = true }.onDisappear { atEnd = false }
                     }
                     .padding(.horizontal, 12).padding(.vertical, 10)
@@ -145,6 +190,8 @@ struct ChatView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom)
                 .onChange(of: chat.messages.last?.id) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: chat.hint) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: draft) { if !draft.isEmpty { chat.heIsWriting() } }
                 .onChange(of: chat.typing) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: chat.editing) { _, m in if let m { draft = m.text; writing = true } }
                 .onChange(of: chat.replying) { _, m in if m != nil { writing = true } }
@@ -159,12 +206,16 @@ struct ChatView: View {
                 }
                 .padding(12).background(Color(.secondarySystemBackground))
             }
+            if chat.leaving != nil {
+                HStack { Text("انحذفت الرسالة").font(.footnote); Spacer(); Button("تراجع") { chat.undoDelete() }.font(.footnote.bold()) }
+                    .padding(.horizontal, 14).padding(.vertical, 10).background(Color(.secondarySystemBackground)).transition(.move(edge: .bottom))
+            }
             Divider()
             if let m = chat.editing ?? chat.replying { attached(m) }
             if let picture {
                 HStack {
                     Image(uiImage: picture).resizable().scaledToFill().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 10))
-                    Text((PartsStore.shared.states["eyes"] ?? .missing) == .ready ? "رح تشوفها وتقرأ اللي عليها" : "عشان تشوف الصورة نزّل ملف العيون من الإعدادات").font(.footnote).foregroundStyle(.secondary)
+                    Text((PartsStore.shared.states["eyes"] ?? .missing) == .ready ? "رح تشوفها وتقرأ اللي عليها" : "عشان تشوف الصورة بدها ملف العيون، من الإعدادات").font(.footnote).foregroundStyle(.secondary)
                     Spacer()
                     Button { self.picture = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.accessibilityLabel("شيل الصورة")
                 }.padding(.horizontal, 14).padding(.top, 8)
@@ -182,36 +233,42 @@ struct ChatView: View {
         .fullScreenCover(isPresented: $camera) { Camera { picture = $0 }.ignoresSafeArea() }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Button { page = .her } label: {
-                    HStack(spacing: 8) {
-                        HerFace().frame(width: 32, height: 32).clipShape(Circle())
+                HStack(spacing: 8) {
+                    Button { if chat.hers.contains(where: { !$0.seen }) { showing = true } else { page = .her } } label: { StoryRing(new: chat.hers.contains { !$0.seen }, any: chat.statusesOn && !chat.hers.isEmpty) }
+                        .accessibilityLabel(chat.hers.contains { !$0.seen } ? "عندها حالة جديدة" : "صورتها")
+                    Button { page = .her } label: {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(Persona.name).font(.headline).foregroundStyle(Color.primary)
-                            if let status { Text(status).font(.caption2).foregroundStyle(chat.typing || chat.drawing != nil ? Color.accentColor : .secondary) }
+                            if let status { Text(status).font(.caption2).foregroundStyle(chat.typing || chat.drawing != nil ? Color.accentColor : .secondary).lineLimit(1) }
                         }
-                    }
-                }.buttonStyle(.plain).accessibilityLabel("\(Persona.name)، صورها ولحظاتكم")
+                    }.accessibilityLabel("\(Persona.name)، \(status ?? "")، صفحتها")
+                }.buttonStyle(.plain)
             }
-            ToolbarItem(placement: .topBarLeading) {
-                Button { page = .memories } label: { Image(systemName: chat.waitingMemories > 0 ? "brain.head.profile.fill" : "brain.head.profile") }
-                    .accessibilityLabel(chat.waitingMemories > 0 ? "الذكريات، في إشي بستنى موافقتك" : "الذكريات")
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { page = .memories } label: { Label(chat.waitingMemories > 0 ? "شو بتعرف عني (في إشي بستنى موافقتك)" : "شو بتعرف عني", systemImage: "brain.head.profile") }
+                    Button { page = .search } label: { Label("ابحث بالمحادثة", systemImage: "magnifyingglass") }
+                    Button { page = .settings } label: { Label("الإعدادات", systemImage: "gearshape") }
+                } label: { Image(systemName: chat.waitingMemories > 0 ? "ellipsis.circle.fill" : "ellipsis.circle") }.accessibilityLabel("المزيد")
             }
             if chat.calls {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { call.dial() } label: { Image(systemName: "phone") }.accessibilityLabel("اتصل فيها").disabled(chat.phase != .ready || chat.drawing != nil)
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { page = .settings } label: { Image(systemName: "gearshape") }.accessibilityLabel("الإعدادات")
-            }
         }
-        .task { if let p = Demo.page { page = Page(rawValue: p) } }
-        .onChange(of: lock.closed) { if lock.closed { page = nil } } // nothing stays open over the lock
+        .fullScreenCover(isPresented: $showing) { StatusView(list: chat.hers) }
+        .onAppear { if draft.isEmpty { draft = chat.draft } }
+        .onReceive(NotificationCenter.default.publisher(for: .keepDraft)) { _ in chat.draft = chat.editing == nil ? draft : "" }
+        .task { if let p = Demo.page { page = Page(rawValue: p); if p == "status" { showing = true } } }
+        .onChange(of: lock.closed) { if lock.closed { page = nil; showing = false } } // nothing stays open over the lock
         .sheet(item: $page) { page in
             switch page {
             case .memories: MemoriesView()
             case .settings: SettingsView()
             case .her: HerView()
+            case .search: NavigationStack { SearchView().toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { self.page = nil } } } }
+            case .files: NavigationStack { FilesView().toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { self.page = nil } } } }
             }
         }
     }
@@ -220,7 +277,7 @@ struct ChatView: View {
         if let drawing = chat.drawing { return drawing }
         if chat.typing { return "بتكتب…" }
         if chat.hearing { return "بتسمع تسجيلك…" }
-        return chat.phase == .ready ? "متصلة" : nil
+        return chat.phase == .ready ? chat.presence : chat.presence == "نايمة" ? "نايمة" : nil
     }
 
     /// Messages of one side within three minutes stand together, and only the last of them tells the time.
@@ -228,10 +285,6 @@ struct ChatView: View {
         guard i + 1 < chat.messages.count else { return true }
         let a = chat.messages[i], b = chat.messages[i + 1]
         return a.mine != b.mine || b.at - a.at > 180 || a.media == "call" || b.media == "call"
-    }
-
-    private var hint: some View {
-        Text("ابعتلها أول رسالة.").foregroundStyle(.secondary).padding(.top, 80)
     }
 
     /// The message he is answering or correcting, above the text field.
@@ -267,10 +320,10 @@ struct ChatView: View {
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
             } else { recording }
-            if empty { microphone } else {
+            if fixed { sendRecording } else if empty { microphone } else {
                 Button {
                     if let p = picture { chat.send(picture: p, words: draft); picture = nil } else { chat.send(draft) }
-                    draft = ""
+                    draft = ""; chat.draft = ""
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
                     .accessibilityLabel("إرسال")
@@ -280,21 +333,30 @@ struct ChatView: View {
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
 
-    /// Held down it records; let go it sends; pulled away it throws the recording out.
+    /// Held down it records; let go it sends; pulled aside it throws the recording out; pulled up it goes on by itself.
     private var microphone: some View {
         Image(systemName: "mic.circle.fill").font(.system(size: recorder.began == nil ? 34 : 34 + 14 * CGFloat(recorder.level)))
             .foregroundStyle(recorder.began == nil ? Color.accentColor : abs(slide) > 90 ? Color.secondary : Color.red)
             .frame(width: 44, height: 44)
+            .overlay(alignment: .top) { if recorder.began != nil { Image(systemName: "lock.open").font(.footnote).foregroundStyle(.secondary).padding(8).background(.regularMaterial, in: Capsule()).offset(y: -44).accessibilityHidden(true) } }
             .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                guard !fixed else { return }
                 slide = v.translation.width
-                if recorder.began == nil, !held { held = true; Task { let ok = await recorder.start(); if ok, !held { _ = recorder.stop(keep: false) } } }
+                if recorder.began != nil, v.translation.height < -56, abs(slide) < 70 { fixed = true; held = false; slide = 0; UIImpactFeedbackGenerator(style: .medium).impactOccurred(); return }
+                if recorder.began == nil, !held { held = true; Task { let ok = await recorder.start(); if ok, !held, !fixed { _ = recorder.stop(keep: false) } } }
             }.onEnded { v in
                 held = false
+                guard !fixed else { return }
                 if let r = recorder.stop(keep: abs(v.translation.width) < 90) { Task { await chat.send(voice: r.file, seconds: r.seconds) } }
                 slide = 0
             })
-            .accessibilityLabel("تسجيل صوتي، اضغط مطوّلًا")
+            .accessibilityLabel("تسجيل صوتي، اضغط مطوّلًا، أو اسحب لفوق عشان يثبت")
+            .accessibilityAction { Task { if await recorder.start() { fixed = true } } }
             .disabled(chat.hearing || chat.testing)
+    }
+
+    private var sendRecording: some View {
+        Button { fixed = false; if let r = recorder.stop(keep: true) { Task { await chat.send(voice: r.file, seconds: r.seconds) } } } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }.accessibilityLabel("ابعت التسجيل")
     }
 
     private var recording: some View {
@@ -302,9 +364,35 @@ struct ChatView: View {
             Circle().fill(.red).frame(width: 9, height: 9)
             if let since = recorder.began { Text(since, style: .timer).font(.body.monospacedDigit()) }
             Spacer()
-            Text(abs(slide) > 90 ? "اترك عشان تلغي" : "اسحب عشان تلغي").font(.footnote).foregroundStyle(.secondary)
+            if fixed { Button("إلغاء", role: .destructive) { fixed = false; _ = recorder.stop(keep: false) }.font(.footnote.bold()) }
+            else { Text(abs(slide) > 90 ? "اترك عشان تلغي" : "لجنب بتلغي، لفوق بيثبت").font(.footnote).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
+        .onDisappear { fixed = false }
+    }
+}
+
+/// A word from the app itself, small and in the middle, with the one touch that helps.
+struct HintRow: View {
+    @EnvironmentObject private var chat: ChatModel
+    let hint: Hint
+    let files: () -> Void
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(hint.text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            HStack(spacing: 18) {
+                switch hint.fix {
+                case .part(let group): Button("نزّله هسا (\(Device.gigabytes(UInt64(PartsStore.shared.size(group)))))") { PartsStore.shared.download(group); chat.hint = nil; files() }
+                case .again: Button("خليها تجرّب كمان مرة") { chat.hint = nil; chat.tryAgain() }
+                case .phone: Button("افتح إعدادات الآيفون") { if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }; chat.hint = nil }
+                case .files: Button("افتح الملفات") { chat.hint = nil; files() }
+                case .none: EmptyView()
+                }
+                Button("تمام") { chat.hint = nil }.foregroundStyle(.secondary)
+            }.font(.footnote.bold()).buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: 330)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(.vertical, 8).frame(maxWidth: .infinity)
     }
 }
 
@@ -365,6 +453,7 @@ struct HerView: View {
                         if let days = all["days"] as? Int, days > 0 { Text("\(days == 1 ? "أول يوم سوا" : days == 2 ? "يومين سوا" : "\(days) \(days < 11 ? "أيام" : "يوم") سوا")، \(all["messages"] as? Int ?? 0) رسالة").font(.footnote).foregroundStyle(.secondary) }
                     }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
                 }
+                Section { StatusRow() } footer: { Text("الحالة بتختفي بعد يوم، وما بشوفها غيركم.") }
                 Section {
                     NavigationLink { MomentsView(all: all) } label: { Label("لحظاتنا", systemImage: "heart") }
                     if chat.photos { NavigationLink { AlbumView() } label: { Label("ألبومها (\(chat.albumReady) جاهزة)", systemImage: "camera") } }
@@ -375,7 +464,7 @@ struct HerView: View {
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { dismiss() } } }
             .navigationBarTitleDisplayMode(.inline)
         }
-        .onAppear { all = chat.moments() }
+        .onAppear { all = chat.moments(); chat.loadStatuses() }
     }
 }
 
@@ -509,6 +598,9 @@ struct Bubble: View {
                         Text(quoted.short).font(.footnote).lineLimit(2).multilineTextAlignment(.leading).opacity(0.8)
                     }.fixedSize(horizontal: false, vertical: true)
                 }.buttonStyle(.plain).accessibilityLabel("رد على: \(quoted.short)")
+            }
+            if let status = message.status {
+                HStack(spacing: 6) { RoundedRectangle(cornerRadius: 1).frame(width: 2.5).opacity(0.6); Text(status).font(.footnote).lineLimit(2).multilineTextAlignment(.leading).opacity(0.8) }.fixedSize(horizontal: false, vertical: true)
             }
             content
             if last || message.edited {
@@ -750,6 +842,7 @@ struct MemoriesView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var editing: Memory?
+    @State private var plans: [ChatModel.Plan] = []
     @State private var adding = false
     @State private var text = ""
 
@@ -773,6 +866,16 @@ struct MemoriesView: View {
                             }
                         }
                     } header: { Text("بتستنى موافقتك") } footer: { Text("أشياء خاصة، ما بتحفظها ولا بتستعملها إلا إذا وافقت.") }
+                }
+                if search.isEmpty, !plans.isEmpty {
+                    Section {
+                        ForEach(plans) { p in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(p.text)
+                                if let at = p.at { Group { if p.timed { Text(at, format: .dateTime.weekday(.wide).day().month().hour().minute()) } else { Text(at, format: .dateTime.weekday(.wide).day().month()) } }.font(.caption).foregroundStyle(.secondary) }
+                            }.swipeActions { Button("حذف", role: .destructive) { chat.dropPlan(p.id); plans = chat.plans() } }
+                        }
+                    } header: { Text("مواعيدك") } footer: { Text("لقطتها من حكيك. بتذكّرك فيها مرة، وبعدها بتسألك كيف مشي الحال.") }
                 }
                 ForEach(["شخصي", "تفضيل", "حدث", "موضوع", "كلمة"], id: \.self) { kind in
                     let list = shown.filter { !$0.waiting && $0.kind == kind }
@@ -811,7 +914,7 @@ struct MemoriesView: View {
                 Button("إلغاء", role: .cancel) {}
             }
         }
-        .onAppear { chat.loadMemories() }
+        .onAppear { chat.loadMemories(); plans = chat.plans() }
     }
 
     private func title(_ kind: String) -> String {
@@ -857,7 +960,7 @@ struct SettingsView: View {
     @State private var pickingUpdate = false
     @AppStorage("awake") private var awake = false
     @AppStorage("lock") private var locked = true
-    @AppStorage("lock.minutes") private var minutes = 0
+    @AppStorage("lock.minutes") private var minutes = 1
     @AppStorage("notice.quiet") private var quiet = false
     @AppStorage("bigring") private var bigring = false
     @AppStorage("wall") private var wall = 0
@@ -869,23 +972,22 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if chat.trialLeft > 0 {
+                    Section {
+                        LabeledContent("تجربة", value: "ضايل \(chat.trialText)")
+                        Button("ارجع للي قبل", role: .destructive) { chat.undoUpdate(); updated = nil }
+                    } header: { Text("تحديث شخصيتها") } footer: { Text("\(chat.updateTitle ?? "") بعد هالوقت بيتثبّت لحاله. الرجوع ما بيمسح لا رسائل ولا ذكريات.") }
+                }
                 Section {
                     toggle("رسائل صوتية منها", chat.voiceNotes, "voice")
                     toggle("صور إلها", chat.photos, "photos")
-                    if chat.photos { PartRow(group: "photos", what: "نزّل ملفات صورها") }
                     toggle("مكالمات", chat.calls, "calls")
-                    PartRow(group: "calls", what: "نزّل السمع: للمكالمات ولتسجيلاتك")
-                    PartRow(group: "eyes", what: "نزّل العيون: بتشوف صورك وبتقرأ اللي عليها")
+                    toggle("بتنزّل حالات", chat.statusesOn, "statuses")
                     toggle("تدوّر على الإنترنت", chat.internet, "internet")
-                    Button("حدّث \(Persona.name) من ملف") { pickingUpdate = true }
-                    .fileImporter(isPresented: $pickingUpdate, allowedContentTypes: [UTType(filenameExtension: "chatup") ?? .data, .json, .data]) { result in
-                        guard case .success(let url) = result else { return }
-                        let scoped = url.startAccessingSecurityScopedResource()
-                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                        do { updated = "تحدّثت: " + (try chat.update(from: Data(contentsOf: url))) } catch { updated = error.localizedDescription }
-                    }
-                    if chat.updateTitle != nil { Button("ارجع للشخصية الأصلية", role: .destructive) { chat.resetUpdate() } }
-                } header: { Text("هي") } footer: { Text(updated ?? parts.problem ?? "الملفات بتنزل مرة وحدة، الأفضل Wi‑Fi. من الإنترنت بتطلع كلمات البحث بس، ومحادثاتكم ما بتطلع.") }
+                } header: { Text("هي") } footer: { Text("من الإنترنت بتطلع كلمات البحث بس، ومحادثاتكم ما بتطلع.") }
+                Section {
+                    NavigationLink { FilesView() } label: { LabeledContent("ملفاتها", value: missing == 0 ? "كلها جاهزة" : parts.loading ? "عم تنزل…" : "ناقص \(missing)") }
+                }
                 Section {
                     Picker("تبعتلك من حالها", selection: Binding(get: { chat.initiative == "off" ? "off" : "some" }, set: { chat.set("initiative", $0) })) {
                         Text("آه، براحتها").tag("some"); Text("لا").tag("off")
@@ -902,7 +1004,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("قفل بالوجه", isOn: $locked)
                     if locked {
-                        Picker("يقفل", selection: $minutes) { Text("على طول").tag(0); Text("بعد 5 دقايق").tag(5); Text("بعد ساعة").tag(60) }
+                        Picker("يقفل", selection: $minutes) { Text("على طول").tag(0); Text("بعد دقيقة").tag(1); Text("بعد 5 دقايق").tag(5); Text("بعد ساعة").tag(60) }
                     }
                     Toggle("الإشعار بدون نص الرسالة", isOn: $quiet)
                     Button("امسح المحادثة", role: .destructive) { confirm = .chat }
@@ -911,14 +1013,23 @@ struct SettingsView: View {
                 Section {
                     Button("اعمل نسخة احتياطية") { password = ""; asking = .export }
                     Button("رجّع نسخة") { picking = true }
-                    NavigationLink("عن التطبيق والملفات") { NumbersView(remove: { confirm = .model }) }
                 } header: { Text("النسخة الاحتياطية") } footer: {
                     Text(done ?? "ملف واحد مشفّر فيه الذكريات والمحادثة والصور والتسجيلات. إذا نسيت كلمة سره ما حدا بيقدر يفتحه.")
                 }
+                Section {
+                    Button("حدّث شخصيتها من ملف") { pickingUpdate = true }
+                    .fileImporter(isPresented: $pickingUpdate, allowedContentTypes: [UTType(filenameExtension: "chatup") ?? .data, .json, .data]) { result in
+                        guard case .success(let url) = result else { return }
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        do { updated = "تحدّثت: " + (try chat.update(from: Data(contentsOf: url))) } catch { updated = error.localizedDescription }
+                    }
+                    NavigationLink("قيس السرعة") { NumbersView(remove: { confirm = .model }) }
+                } footer: { Text(updated ?? "ملف التحديث بيشتغل تجربة يومين، وبتقدر ترجع عنه.") }
             }
             .navigationTitle("الإعدادات").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { dismiss() } } }
-            .task { notices = await Notices.shared.allowed() }
+            .task { notices = await Notices.shared.allowed(); chat.checkUpdate() }
             .confirmationDialog(question, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible, presenting: confirm) { what in
                 Button("امسح", role: .destructive) {
                     switch what {
@@ -950,6 +1061,8 @@ struct SettingsView: View {
         }
     }
 
+    private var missing: Int { PartsStore.groups.filter { !parts.ready($0) }.count }
+
     private func toggle(_ title: String, _ on: Bool, _ key: String) -> some View {
         Toggle(title, isOn: Binding(get: { on }, set: { chat.set(key, $0 ? "on" : "off") }))
     }
@@ -975,6 +1088,20 @@ struct SettingsView: View {
             }
         } catch { let why = error.localizedDescription; done = why }
         password = ""
+    }
+}
+
+/// Everything she has or can still get, one row each.
+struct FilesView: View {
+    @EnvironmentObject private var parts: PartsStore
+    var body: some View {
+        List {
+            ForEach(SetupView.about, id: \.group) { p in
+                Section { PartRow(group: p.group, what: "نزّل") } header: { Label(p.title, systemImage: p.icon) } footer: { Text(p.text) }
+            }
+            if let problem = parts.problem { Section { Text(problem).font(.footnote).foregroundStyle(.red) } }
+        }
+        .navigationTitle("ملفاتها").navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1006,11 +1133,11 @@ struct NumbersView: View {
                         UIPasteboard.general.string = chat.report
                         copied = true
                     }.disabled(chat.measures.isEmpty || chat.testing)
-                } header: { Text("الاختبار") } footer: { Text("ثلاث أسئلة ثابتة لقياس السرعة. ما بتأثر على محادثتك.") }
+                } header: { Text("الاختبار") } footer: { Text("ثلاث رسايل ثابتة بتمشي بنفس طريق الرد الحقيقي: تفكير وبعده كتابة. ما بتدخل بمحادثتك. لما يخلص انسخ التقرير وابعتلي ياه.") }
                 ForEach(chat.measures) { m in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(m.question).lineLimit(1)
-                        Text("أول كلمة \(ChatModel.number(m.firstToken)) ث · \(ChatModel.number(m.speed)) رمز/ث").font(.caption).foregroundStyle(.secondary)
+                        Text("تفكير \(ChatModel.number(m.thinking)) ث، كتابة \(ChatModel.number(m.writing)) ث · \(ChatModel.number(m.speed)) رمز/ث").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Section {

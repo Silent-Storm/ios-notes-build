@@ -51,10 +51,12 @@ final class PartsStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
     }
 
     func ready(_ group: String) -> Bool { Self.files.filter { $0.group == group }.allSatisfy(\.ready) }
+    static let groups = ["calls", "eyes", "photos"]
+    var loading: Bool { states.values.contains { if case .downloading = $0 { return true }; return false } }
     func size(_ group: String) -> Int64 { Self.files.filter { $0.group == group }.map(\.size).reduce(0, +) }
 
     func refresh() {
-        for group in ["calls", "photos", "eyes"] {
+        for group in Self.groups {
             let list = Self.files.filter { $0.group == group }
             if list.allSatisfy(\.ready) { states[group] = .ready; continue }
             guard list.contains(where: { received[$0.key] != nil }) else { states[group] = .missing; continue }
