@@ -23,7 +23,7 @@ jobs:
             vox) pip install -q voxcpm 2>&1 | tail -3 ;;
             sofi) pip install -q "transformers>=5" librosa einops onnxruntime soundfile accelerate omegaconf safetensors scipy matplotlib tqdm git+https://github.com/ysharma3501/FlashSR.git 2>&1 | tail -3
                   git clone -q --depth 1 https://github.com/ysharma3501/FastBiCodec codec
-                  sed -i 's/cuda:0/cpu/g; s/\.half()//g; s/float16/float32/g; s/CUDAExecutionProvider/CPUExecutionProvider/g' $(find codec/ncodec -name '*.py')
+                  sed -i 's/cuda:0/cpu/g; s/\.half()//g; s/bfloat16/float32/g; s/float16/float32/g; s/("CUDAExecutionProvider", {"device_id": 0})/"CPUExecutionProvider"/g' $(find codec/ncodec -name '*.py')
                   pip install -q ./codec 2>&1 | tail -2
                   pip install -q --force-reinstall --no-deps torch==2.8.0 torchaudio==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cpu ;;
           esac
