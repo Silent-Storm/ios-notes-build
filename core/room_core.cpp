@@ -1,5 +1,9 @@
 #include "room_core.h"
 #include "llama.h"
+#ifdef ROOM_EYES
+#include "mtmd.h"
+#include "mtmd-helper.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -48,6 +52,7 @@ struct room_engine {
     std::deque<turn>    history;
     std::vector<turn>   given;              // sample exchanges from an update file
     int32_t             pos = 0, side_pos = 0;
+    int32_t             mark = -1;          // where the last exchange begins, so it can be taken back
     int32_t             seq = 0;            // 0 the conversation, 1 a side thought that leaves it untouched
     bool                primed = false;
     bool                gemma  = false;     // Gemma 4 turns, otherwise ChatML (Qwen)
@@ -93,9 +98,10 @@ struct room_engine {
     }
     void wipe() {
         llama_memory_clear(llama_get_memory(ctx), true);
-        pos = side_pos = 0;
+        pos = side_pos = 0; mark = -1;
         primed = false;
     }
+    room_status tell(int fed, const char * grammar, float temperature, int32_t max_tokens, room_piece_cb cb, void * user);
     // 0 ok, 1 cancelled, 2 failed
     int feed(const std::vector<llama_token> & t) {
         int32_t & at = seq ? side_pos : pos;
@@ -243,6 +249,12 @@ void room_set_history(room_engine * e, const char * const * users, const char * 
     bool ok = have <= want.size() && (have > 0 || want.empty());
     for (size_t i = 0; ok && i < have; ++i) ok = same(e->history[i], want[want.size() - have + i]);
     if (ok) return;
+    // The last answer is tried again: only that exchange is taken back, the rest was read already.
+    if (have == want.size() + 1 && e->primed && e->mark >= 0) {
+        bool all = true;
+        for (size_t i = 0; all && i < want.size(); ++i) all = same(e->history[i], want[i]);
+        if (all && llama_memory_seq_rm(llama_get_memory(e->ctx), 0, e->mark, -1)) { e->pos = e->mark; e->mark = -1; e->history.pop_back(); return; }
+    }
     e->history = std::move(want);
     e->wipe();
 }
@@ -272,6 +284,40 @@ static llama_token pick(room_engine * e, llama_sampler * chain, llama_sampler * 
     return t;
 }
 
+room_status room_engine::tell(int r, const char * grammar, float temperature, int32_t max_tokens, room_piece_cb cb, void * user) {
+    llama_sampler * chain = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler * rules = nullptr;
+    room_status status = ROOM_TRUNCATED;
+    if (grammar) {
+        rules = llama_sampler_init_grammar(vocab, grammar, "root");
+        if (!rules) r = 2;
+    }
+    llama_sampler_chain_add(chain, llama_sampler_init_top_k(40));
+    llama_sampler_chain_add(chain, llama_sampler_init_top_p(0.9f, 1));
+    llama_sampler_chain_add(chain, llama_sampler_init_temp(temperature));
+    llama_sampler_chain_add(chain, llama_sampler_init_dist(opts.seed ? opts.seed : LLAMA_DEFAULT_SEED));
+    std::string pending;
+    if (r != 0) status = r == 1 ? ROOM_CANCELLED : ROOM_ERROR;
+    for (int i = 0; r == 0 && i < max_tokens; ++i) {
+        llama_token t = pick(this, chain, rules);
+        if (llama_vocab_is_eog(vocab, t)) { status = ROOM_OK; break; }
+        char buf[256];
+        int n = llama_token_to_piece(vocab, t, buf, sizeof buf, 0, false);
+        if (n > 0) {
+            pending.append(buf, n);
+            std::string part = take_utf8(pending);
+            if (!part.empty() && cb) cb(part.c_str(), user);
+        }
+        r = feed({t});
+        if (r != 0) status = r == 1 ? ROOM_CANCELLED : ROOM_ERROR;
+    }
+    llama_sampler_free(chain);
+    if (rules) llama_sampler_free(rules);
+    if (!llama_memory_seq_rm(llama_get_memory(ctx), 1, -1, -1) || status == ROOM_ERROR) wipe();
+    seq = 0; side_pos = 0;
+    return status;
+}
+
 void room_set_samples(room_engine * e, const char * const * users, const char * const * replies, int32_t n) {
     if (!e) return;
     std::lock_guard<std::mutex> l(e->mu);
@@ -299,39 +345,43 @@ room_status room_ask(room_engine * e, const char * system, const char * prompt, 
     e->seq = 1; e->side_pos = 0;
     llama_memory_seq_rm(llama_get_memory(e->ctx), 1, -1, -1);
 
-    llama_sampler * chain = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler * rules = nullptr;
-    if (grammar) {
-        rules = llama_sampler_init_grammar(e->vocab, grammar, "root");
-        if (!rules) { llama_sampler_free(chain); e->seq = 0; return ROOM_ERROR; }
-    }
-    llama_sampler_chain_add(chain, llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(chain, llama_sampler_init_top_p(0.9f, 1));
-    llama_sampler_chain_add(chain, llama_sampler_init_temp(temperature));
-    llama_sampler_chain_add(chain, llama_sampler_init_dist(e->opts.seed ? e->opts.seed : LLAMA_DEFAULT_SEED));
+    const int r = e->feed(in);
+    return e->tell(r, grammar, temperature, max_tokens, cb, user);
+}
 
-    room_status status = ROOM_TRUNCATED;
-    std::string pending;
-    int r = e->feed(in);
-    if (r != 0) status = r == 1 ? ROOM_CANCELLED : ROOM_ERROR;
-    for (int i = 0; r == 0 && i < max_tokens; ++i) {
-        llama_token t = pick(e, chain, rules);
-        if (llama_vocab_is_eog(e->vocab, t)) { status = ROOM_OK; break; }
-        char buf[256];
-        int n = llama_token_to_piece(e->vocab, t, buf, sizeof buf, 0, false);
-        if (n > 0) {
-            pending.append(buf, n);
-            std::string part = take_utf8(pending);
-            if (!part.empty() && cb) cb(part.c_str(), user);
-        }
-        r = e->feed({t});
-        if (r != 0) status = r == 1 ? ROOM_CANCELLED : ROOM_ERROR;
-    }
-    llama_sampler_free(chain);
-    if (rules) llama_sampler_free(rules);
-    if (!llama_memory_seq_rm(llama_get_memory(e->ctx), 1, -1, -1) || status == ROOM_ERROR) e->wipe();
-    e->seq = 0; e->side_pos = 0;
-    return status;
+room_status room_look(room_engine * e, const char * eyes_path, const uint8_t * rgb, int32_t width, int32_t height,
+                        const char * prompt, const char * grammar, int32_t max_tokens, room_piece_cb cb, void * user) {
+#ifndef ROOM_EYES
+    (void) e; (void) eyes_path; (void) rgb; (void) width; (void) height; (void) prompt; (void) grammar; (void) max_tokens; (void) cb; (void) user;
+    return ROOM_ERROR;
+#else
+    if (!e || !eyes_path || !rgb || !prompt || width < 1 || height < 1) return ROOM_ERROR;
+    std::lock_guard<std::mutex> l(e->mu);
+    if (!e->gemma) return ROOM_ERROR;
+    e->cancel = false;
+    mtmd_log_set([](enum ggml_log_level level, const char * t, void *) { if (level >= GGML_LOG_LEVEL_ERROR) fputs(t, stderr); }, nullptr);
+    auto p = mtmd_context_params_default();
+    p.use_gpu = e->opts.n_gpu_layers != 0; p.print_timings = false; p.n_threads = e->opts.n_threads; p.warmup = false; p.image_max_tokens = 280;
+    mtmd::context_ptr eyes(mtmd_init_from_file(eyes_path, e->model, p));
+    if (!eyes || !mtmd_support_vision(eyes.get())) return ROOM_ERROR;
+    mtmd::bitmap_ptr picture(mtmd_bitmap_init((uint32_t) width, (uint32_t) height, rgb));
+    const std::string text = std::string("<|turn>user\n") + mtmd_default_marker() + "\n" + prompt + e->turn_end() + e->open_turn;
+    mtmd_input_text in{};
+    in.text = text.c_str(); in.text_len = text.size(); in.add_special = true; in.parse_special = true;
+    mtmd::input_chunks_ptr chunks(mtmd_input_chunks_init());
+    const mtmd_bitmap * pictures[] = {picture.get()};
+    if (mtmd_tokenize(eyes.get(), chunks.get(), &in, pictures, 1) != 0) return ROOM_ERROR;
+    const int need = (int) mtmd_helper_get_n_pos(chunks.get());
+    if (need + max_tokens + 8 > (int) llama_n_ctx(e->ctx)) return ROOM_TOO_LONG;
+    if (e->pos + need + max_tokens + 8 > (int) llama_n_ctx(e->ctx)) e->wipe();
+    e->seq = 1; e->side_pos = 0;
+    llama_memory_seq_rm(llama_get_memory(e->ctx), 1, -1, -1);
+    llama_pos after = 0;
+    const int32_t failed = mtmd_helper_eval_chunks(eyes.get(), e->ctx, chunks.get(), 0, 1, (int32_t) llama_n_batch(e->ctx), true, &after);
+    e->side_pos = after;
+    chunks.reset(); picture.reset(); eyes.reset(); // closed before she speaks
+    return e->tell(e->cancel ? 1 : failed ? 2 : 0, grammar, 0.2f, max_tokens, cb, user);
+#endif
 }
 
 int32_t room_describe(room_engine * e, char * buf, int32_t len) {
@@ -402,6 +452,10 @@ room_status room_reply_as(room_engine * e, const char * text, const char * plain
         e->wipe();
     }
     st.prompt_tokens = (int) prompt.size();
+    std::vector<llama_token> last;
+    e->put_user(last, text);
+    e->open_reply(last);
+    const int32_t begins = e->pos + (int32_t) prompt.size() - (int32_t) last.size();
 
     int r = e->feed(prompt);
     if (r != 0) { e->wipe(); return done(r == 1 ? ROOM_CANCELLED : ROOM_ERROR); } // rebuilt from history next time
@@ -439,7 +493,7 @@ room_status room_reply_as(room_engine * e, const char * text, const char * plain
         std::vector<llama_token> end;
         e->tok(end, e->turn_end(), true);
         e->cancel = false;
-        if (e->feed(end) != 0) e->wipe();
+        if (e->feed(end) != 0) e->wipe(); else e->mark = begins;
     } else {
         e->wipe();
     }

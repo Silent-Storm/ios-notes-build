@@ -59,6 +59,10 @@ void           room_set_history(room_engine * e, const char * const * users, con
 // One separate task outside the conversation. grammar (GBNF, root "root") may be NULL. The history is kept.
 room_status   room_ask(room_engine * e, const char * system_prompt, const char * prompt, const char * grammar,
                          float temperature, int32_t max_tokens, room_piece_cb cb, void * user);
+// Looks at one picture (rgb, 3 bytes per point) and answers about it, outside the conversation. The eyes are read from their own file
+// for this one look and given back at once, so they never fill the memory while she talks.
+room_status   room_look(room_engine * e, const char * eyes_path, const uint8_t * rgb, int32_t width, int32_t height,
+                          const char * prompt, const char * grammar, int32_t max_tokens, room_piece_cb cb, void * user);
 int32_t        room_describe(room_engine * e, char * buf, int32_t len);
 
 #ifdef __cplusplus
