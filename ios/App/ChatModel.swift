@@ -553,13 +553,13 @@ final class ChatModel: ObservableObject {
                 let samples = Self.samples(next), turns = Self.turns(next)
                 let several = max(1, min(3, next["several"] as? Int ?? 3)), heats: [Float] = [0.5, 0.75, 0.95]
                 var drafts: [String] = []
-                for round in [Array(heats.prefix(several)), [0.95, 0.95]] {
+                for (turn, round) in [Array(heats.prefix(several)), [0.95, 0.95]].enumerated() {
                     let r = await engine.drafts(to: text, system: system, samples: samples, turns: turns, heats: round)
                     drafts += r.texts.filter { !$0.isEmpty }; halfWritten = drafts
                     guard !Task.isCancelled, r.stats.status != ROOM_CANCELLED else { return }
                     if r.stats.status == ROOM_TOO_LONG { problem = "رسالتك أطول من اللازم، قسّمها."; return }
                     if r.stats.status == ROOM_ERROR { hint = Hint(text: "ما طلع الرد هالمرة.", fix: .again); return }
-                    let last = round.count == 2 && drafts.count > several
+                    let last = turn == 1
                     shape = try mind.call("choose", ["texts": drafts, "last": last])
                     parts = shape["parts"] as? [String] ?? []
                     if shape["evades"] as? Bool == true, last, let line = try mind.call("warm_line")["text"] as? String, !line.isEmpty { parts = [line] + parts.prefix(1) }
