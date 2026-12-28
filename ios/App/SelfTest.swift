@@ -86,3 +86,33 @@ enum SelfTest {
         exit(bad == 0 ? 0 : 1)
     }
 }
+
+/// Started with -demo by the build machine: a made-up chat, so the screens can be looked at there.
+@MainActor
+enum Demo {
+    #if targetEnvironment(simulator)
+    nonisolated static let page: String? = { let a = CommandLine.arguments; return a.firstIndex(of: "-demo").map { $0 + 1 < a.count ? a[$0 + 1] : "chat" } }()
+    #else
+    nonisolated static let page: String? = nil // on a real phone there is no demo, and nothing here can touch his chat
+    #endif
+
+    static func fill() {
+        guard page != nil else { return }
+        UserDefaults.standard.set(false, forKey: "lock")
+        UserDefaults.standard.set(page == "wall" ? 3 : 0, forKey: "wall")
+        let mind = Mind.shared, t = Int(Date().timeIntervalSince1970) - 4000
+        _ = try? mind.call("clear_chat")
+        func say(_ mine: Bool, _ text: String, _ at: Int, _ more: JSON = [:]) -> Int? { var p: JSON = ["mine": mine, "text": text, "at": t + at]; p.merge(more) { $1 }; return ((try? mind.call("said", ["parts": [p]]))?["ids"] as? [Int])?.first }
+        _ = say(true, "مرحبا", 0); _ = say(false, "أهلين، وأخيرًا", 6); _ = say(false, "كيف مشي الامتحان؟", 9)
+        let a = say(true, "منيح، بس السؤال الأخير كان طويل", 300)
+        _ = say(true, "وما لحقت أخلصه", 306)
+        let b = say(false, "قديش ضل منه؟", 330)
+        if let b { _ = try? mind.call("react", ["id": b, "value": "❤️"]) }
+        if let name = try? Media.save(sound: (0..<96_000).map { Float(sin(Double($0) * 0.05) * abs(sin(Double($0) * 0.0002))) * 0.5 }) { _ = say(false, "تسجيل", 420, ["media": "voice", "file": name, "extra": ["seconds": 4.0]]) }
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 512, height: 400)).image { c in UIColor(red: 0.4, green: 0.6, blue: 0.7, alpha: 1).setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 512, height: 400)) }
+        if let name = try? Media.save(picture: picture) { _ = say(false, "شوف هاي", 500, ["media": "link", "file": name, "extra": ["title": "أغنية هادية", "source": "Apple Music", "link": "https://music.apple.com", "extra_link": "https://www.youtube.com/results?search_query=x"]]) }
+        _ = say(true, "حلوة", 700, ["reply_to": a ?? 0]); _ = say(true, "شو بتعملي", 3000)
+        _ = try? mind.call("seen")
+        ChatModel.shared.refresh()
+    }
+}

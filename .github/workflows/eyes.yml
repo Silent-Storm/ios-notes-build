@@ -1,0 +1,23 @@
+name: eyes
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ask:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        uses: actions/cache@v4
+        with: { path: llb, key: llama-linux-b13721-avx2-eyes }
+      - run: |
+          git clone -q --depth 1 -b b13721 https://github.com/ggml-org/llama.cpp llama
+          [ -f llb/done ] || { cmake -S llama -B llb -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_MTMD=ON -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON >/dev/null && cmake --build llb -j4 >/dev/null && touch llb/done; }
+          sudo apt-get install -qq libsqlite3-dev >/dev/null
+          g++ -O2 -DROOM_EYES -Illama/tools/mtmd -std=c++17 -Icore -Illama/include -Illama/ggml/include tools/eyes_exam.cpp core/room_core.cpp core/room_mind.cpp $(find llb -name 'libmtmd.a') $(find llb -name 'libllama.a') $(find llb -name 'libggml.a') $(find llb -name 'libggml-cpu.a') $(find llb -name 'libggml-base.a') -lsqlite3 -lpthread -fopenmp -ldl -o eyes_exam
+          curl -fsSL --retry 3 -o brain.gguf "$(grep -oE 'https://huggingface.co/[^"]*\.gguf' ios/App/ModelStore.swift | head -1)"; ls -l brain.gguf
+          curl -fsSL --retry 3 -o eyes.gguf "$(grep -oE 'https://huggingface.co/[^"]*mmproj[^"]*' ios/App/PartsStore.swift | head -1)"; ls -l eyes.gguf
+          pip install -q pillow --break-system-packages; for n in 19-cat 07-cook; do curl -fsSL -O https://github.com/$GITHUB_REPOSITORY/releases/download/hands-2/$n.jpg; done
+          ./eyes_exam brain.gguf eyes.gguf $(python3 tools/eyes_make.py 19-cat.jpg 07-cook.jpg)

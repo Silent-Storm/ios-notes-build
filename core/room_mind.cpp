@@ -246,7 +246,7 @@ string without_notes(const string & s) {
     for (auto c : decode(s)) {
         if (c == '(' || c == '[') { if (!deep++) in.clear(); continue; }
         if ((c == ')' || c == ']') && deep) {
-            if (--deep == 0) { if (says(in, {"قلب", "قلوب"})) o += "❤️"; else if (!says(in, {"بعتت*", "بعتلك", "صوره", "ايموجي", "شاركت*", "بهالرد", "ملاحظه", "رد على", "رساله صوتيه", "ضحكه", "بتضحك", "بتستحي", "بخجل", "بهمس", "جواكي", "هسا"})) o += "(" + in + ")"; }
+            if (--deep == 0) { if (says(in, {"قلب", "قلوب"})) o += "❤️"; else if (words(in).empty()) o += "(" + in + ")"; } // nobody puts what she is doing in brackets; ":)" may stay
             continue;
         }
         if (deep) in += encode({c}); else o += encode({c});
@@ -750,8 +750,8 @@ struct room_mind {
     }
     string like_line(const string & text) {
         string o;
-        for (auto & m : like(text, 3)) { string h = m.row["r"]; for (auto & c : h) if (c == '\n') c = ' '; o += "«" + m.row["u"][0].get<string>() + "» ← «" + h + "»\n"; }
-        return o.empty() ? o : "هيك بتحكي بمواقف زي هاي (خذي الروح، مش الكلمات):\n" + o;
+        for (auto & m : like(text, 3)) { string u = m.row["u"][0]; double best = -1; for (auto & x : m.row["u"]) if (const double v = close(text, x); v > best) { best = v; u = x; } o += "هو: " + u + "\nإنتِ: " + m.row["r"].get<string>() + "\n"; }
+        return o.empty() ? o : "هيك بتحكي بمواقف زي هاي (خذي الروح، مش الكلمات):\n" + trim(o);
     }
     // What she thinks before she writes: what is going on with him here? Plain messages need no thinking; for the others the brain
     // names the situation once, and her answer starts from there.
@@ -784,6 +784,7 @@ struct room_mind {
             {"فضفض*"}, {"لا تقلق", "كل شي بيمشي", "كل اشي رح يكون"}, {"شو قصدك"}, {"شو يعني"}, {"بشوفك و*"}, {"يا سلام"}, {"بالتفصيل"}, {"انا كمان بحس"}, {"احساس*"}, {"جد عنجد"}};
         int n = 0; for (auto & x : all) n += says(t, x); return n;
     }
+    static vector<string> sentences(const string & t) { vector<string> v; string c; for (auto x : decode(t + "\n")) { if (x == '\n' || x == '.' || x == '!' || x == 0x61F || x == 0x60C) { if (!trim(c).empty()) v.push_back(trim(c)); c.clear(); } else c += encode({x}); } return v; }
     double worth(const string & raw, const string & his, const vector<match> & near) {
         const string t = without_notes(own_dialect(raw)); const auto w = words(t);
         if (w.empty()) return has_emoji(t) && words(his).size() <= 2 ? 0 : -50;
@@ -806,7 +807,11 @@ struct room_mind {
         const size_t most = most_words(his); if (w.size() > most) v -= 0.12 * (double) (w.size() - most);
         if (w.size() < 2 && words(his).size() >= 4) v -= 1.5;
         for (auto & x : w) { static const std::set<string> strange = {"مو", "الحين", "بدو", "ايش", "ليك", "هيدا", "منيحه؟", "كيفكم", "انتم", "نحن", "انتي", "حبيبتي", "سوف", "الذي", "التي", "لماذا", "جدا", "حقا", "عنجد", "ازا", "ياعمي"}; if (strange.count(x)) v -= 1.4; }
+        // What he says in the examples has not happened to her.
+        for (auto & x : tune().value("samples", json::array())) { const string u = x[0]; if (words(u).size() >= 3 && !greeting(u)) for (auto & l : sentences(t)) if (close(l, u) >= 0.7) { v -= 4; break; } }
         if (says(t, {"تصبح على خير", "نام مرتاح", "نام منيح", "تصبحي على خير"}) && !says(lately, {"انام", "نعسان", "نوم", "تصبح*", "نمت", "تعبان"})) v -= 5;
+        // Quoting a word he never wrote.
+        for (size_t at = 0; (at = t.find("«", at)) != string::npos;) { const size_t e = t.find("»", at); if (e == string::npos) break; if (plain(his).find(plain(t.substr(at + strlen("«"), e - at - strlen("«")))) == string::npos) v -= 4; at = e; }
         if (says(t, {"صباح الخير", "صباح النور"}) && !says(his, {"صباح*"}) && local(now, off).hour >= 12) v -= 3;
         return v;
     }
@@ -815,7 +820,7 @@ struct room_mind {
         string best; double top = -99; json all = json::array(); bool own = true;
         for (auto & x : texts) { const string t = x; const double v = worth(t, his, near); all.push_back(v); if (v > top) { top = v; best = t; } }
         // Words of her own that fit this very situation stand beside the drafts, and win only over empty ones.
-        if (w.empty() || w == "longing") for (auto & m : near) if (m.score >= 0.5) { const double v = 0.2 + 1.9 * m.score + (wrong_with(m.row["r"], his).empty() ? 0 : -6); if (v > top) { top = v; best = m.row["r"]; own = false; } }
+        if (w.empty() || w == "longing") for (auto & m : near) if (m.score >= 0.5) { const bool quotes = m.row["r"].get<string>().find("«") != string::npos; const double v = (quotes ? std::min(0.0, worth(m.row["r"], his, {})) : 0.0) + 0.2 + 1.9 * m.score + (wrong_with(m.row["r"], his).empty() ? 0 : -6); if (v > top) { top = v; best = m.row["r"]; own = false; } }
         json o = shape(best, last || top > -1);
         o["score"] = top; o["scores"] = all; o["own"] = own; o["more"] = !last && top < 0.3 && !danger(his) && !out_of_role(his);
         return o;
@@ -848,7 +853,7 @@ struct room_mind {
         else if (w == "photo") notes += "هو طلب صورة وإنتِ رايحة تبعتيله هسا. ردّي بجملة قصيرة وحدة إنه يستنى شوي، ولا توصفي الصورة. ";
         else if (w == "longing") notes += "هو مشتاق يشوفك. ردّي على شوقه أول إشي بصدق، وبعدها إذا حابة اعرضي عليه تبعتيله صورة. ";
         else if (w == "no") notes += "هو طلب صورة مش مرتبة. ضلي حنونة ودلوعة، وخليها للخيال بجملة، بدون ما تصدّيه. ";
-        else if (w == "voice") notes += "هو بده يسمع صوتك، ورسالتك هاي رح تنسمع بصوتك. ابدأي فورًا بالحكي نفسه، زي مكالمة، بأربع أو خمس جمل عنه وعنك وعن آخر حكيكم. ";
+        else if (w == "voice") notes += "هو بده يسمع صوتك، ورسالتك هاي رح تنسمع بصوتك. ابدأي فورًا بالحكي نفسه، زي مكالمة، بثلاث أو أربع جمل قصار عن آخر حكيكم وعنه. لا تحكي إن صار معك إشي، ولا توصفي صوتك. ";
         else if (w == "call") notes += "هو بده يحكي معك صوت. احكيله بجملة إنك رح تتصلي فيه هسا. ";
         else if (sent_photo()) notes += !photo_read() ? "هو بعتلك صورة بس ما فتحت عندك. احكيله إنها ما فتحت واسأليه شو فيها. " : "هو بعتلك صورة. علّقي على إشي محدد فيها زي ما بتعلق وحدة على صورة من حبيبها، وإذا مكتوب عليها إشي مهم احكيله إياه. ";
         else if (w != "time") { notes += move_for(text); }
@@ -861,7 +866,7 @@ struct room_mind {
     // How much she writes follows from what he wrote.
     static size_t most_words(const string & text) {
         const size_t n = words(text).size();
-        if (says(text, {"احكيلي عن*", "احكيلي كيف", "اكتبيلي*", "بالتفصيل", "كل اشي", "فضفضي"})) return 90;
+        if (says(text, {"رساله صوتيه", "تسجيل", "بصوتك", "صوتك", "احكيلي عن*", "احكيلي كيف", "اكتبيلي*", "بالتفصيل", "كل اشي", "فضفضي"})) return 90;
         if (hurting(text) || weighing(text) || heartfelt(text)) return 48;
         return n <= 3 ? 16 : n <= 8 ? 26 : n <= 20 ? 40 : 60;
     }
@@ -930,7 +935,7 @@ struct room_mind {
         if (says(t, {"ورجيني ايدك", "فرجيني ايدك", "ورجيني وجهك", "فرجيني وجهك", "ورجيني شو", "فرجيني شو", "صوري*"})) return "photo";
         if (says(t, {"سمعيني صوتك", "رساله صوتيه", "تسجيل صوتي", "ابعتي صوت", "ابعتيلي صوت", "ابعتي تسجيل", "ابعتيلي تسجيل", "بصوتك", "بدي اسمع صوتك", "فويس", "اشتقت لصوتك"})) return "voice";
         if (says(t, {"بدي اتصل فيكي", "بدي اتصل فيك", "بدي احكي معك صوت", "نحكي مكالمه", "نعمل مكالمه"})) return "call";
-        if (says(t, {"ابحثي*", "دوريلي*", "دوري على", "دوري عن", "ابعتيلي اغنيه", "ابعتي اغنيه", "شاركيني اغنيه"})) return "search";
+        if (says(t, {"اسمع اشي هادي", "نسمع اشي", "اسمع اغنيه", "اسمع غنيه", "ابحثي*", "دوريلي*", "دوري على", "دوري عن", "ابعتيلي اغنيه", "ابعتي اغنيه", "شاركيني اغنيه"})) return "search";
         return "";
     }
     string turn_core(const string & text) {
@@ -1486,7 +1491,8 @@ struct room_mind {
         return "";
     }
     // His words for places, clothes and things, in the drawing model's language. These go into the picture for certain.
-    static vector<std::pair<string, string>> asked_scene(const string & t) { // english, tag
+    static vector<std::pair<string, string>> asked_scene(const string & said) { // english, tag
+        string t = said; for (auto & x : words(said)) { auto v = decode(x); if (v.size() > 3 && v[0] == 0x628) { v.erase(v.begin()); t += " " + encode(v); } } // "بفستان", "بالمطبخ"
         struct w { std::initializer_list<const char *> ar; const char * en, * tag; };
         static const w places[] = {{{"مطبخ*"}, "standing in a home kitchen", "kitchen"}, {{"بلكونه", "البلكونه", "شرفه"}, "standing on a balcony with plants", "balcony"}, {{"سرير*", "تخت*", "بغرفتك", "غرفه النوم"}, "sitting on her made bed in a cozy bedroom", "bedroom"},
             {{"بحر", "شط", "شاطئ"}, "at the seaside in summer day clothes, sea behind her", "sea"}, {{"شارع", "برا", "طالعه", "بالطريق"}, "in an old city street", "street"}, {{"سياره", "بالسياره"}, "sitting in a parked car", "car"}, {{"حديقه", "ورد", "بستان"}, "in a garden with flowers", "garden"},
@@ -1903,7 +1909,7 @@ struct room_mind {
             const string text = unanswered(), shown_ = t.back()["user"]; // the rules look at his own words, the brain also at what surrounds them
             t.erase(t.end() - 1);
             const long long since = gap_before_last();
-            return {{"waiting", true}, {"text", shown_ + turn_text(text, since).substr(text.size())}, {"plain", text}, {"wants", wish(text)}, {"several", danger(text) || out_of_role(text) || wish(text) == "voice" || wish(text) == "time" ? 1 : words(text).size() <= 2 ? 2 : 3}, {"system", page()}, {"turns", t}, {"samples", tune().value("samples", json::array())}};
+            return {{"waiting", true}, {"text", shown_ + turn_text(text, since).substr(text.size())}, {"plain", text}, {"wants", wish(text)}, {"several", danger(text) || out_of_role(text) || wish(text) == "time" || wish(text) == "photo" || wish(text) == "call" ? 1 : words(text).size() <= 2 ? 2 : 3}, {"system", page()}, {"turns", t}, {"samples", tune().value("samples", json::array())}};
         }
         if (cmd == "intent") { auto t = run("SELECT group_concat(text, char(10)) t FROM (SELECT text FROM message WHERE mine=1 AND id>coalesce((SELECT max(id) FROM message WHERE mine=0 AND kind!='later' AND at<=?),0) ORDER BY id)", {now}); return t[0]["t"].is_null() ? json{{"none", true}} : intent_task(t[0]["t"]); }
         if (cmd == "intent_done") return intent_done(q.at("text"), q.at("output"));

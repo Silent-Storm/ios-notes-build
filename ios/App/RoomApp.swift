@@ -26,6 +26,7 @@ struct RoomApp: App {
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         Notices.shared.start()
+        Demo.fill()
         if CommandLine.arguments.contains("-selftest") { Task { await SelfTest.run() } }
         return true
     }

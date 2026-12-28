@@ -21,7 +21,7 @@ struct RootView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if store.isReady { ChatView() } else { SetupView() }
+                if store.isReady || Demo.page != nil { ChatView() } else { SetupView() }
             }
             .navigationTitle(Persona.name)
             .navigationBarTitleDisplayMode(.inline)
@@ -205,6 +205,7 @@ struct ChatView: View {
                 Button { page = .settings } label: { Image(systemName: "gearshape") }.accessibilityLabel("الإعدادات")
             }
         }
+        .task { if let p = Demo.page { page = Page(rawValue: p) } }
         .onChange(of: lock.closed) { if lock.closed { page = nil } } // nothing stays open over the lock
         .sheet(item: $page) { page in
             switch page {
