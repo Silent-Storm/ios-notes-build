@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 110
     strategy:
       fail-fast: false
-      matrix: { n: ["fast 08-walk", "fast 16-book", "fast 18-walk", "fast 28-walk", "fast 19-cat", "act wink", "act kiss", "act hairtie", "act thumb", "act dance", "act peace", "act heart", "act laugh", "act tongue", "act sleep", "act point", "act drink"] }
+      matrix: { n: ["act wink", "act kiss", "act hairtie", "act thumb", "act dance", "act peace", "act heart", "act laugh", "act tongue", "act sleep", "act point", "act drink"] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
