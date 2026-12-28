@@ -362,7 +362,7 @@ struct HerView: View {
                     VStack(spacing: 10) {
                         HerFace().frame(width: 128, height: 128).clipShape(Circle())
                         Text(Persona.name).font(.title2.bold())
-                        if let days = all["days"] as? Int, days > 0 { Text("حكيتوا سوا بـ \(days) \(days < 11 && days > 2 ? "أيام" : "يوم")، و\(all["messages"] as? Int ?? 0) رسالة").font(.footnote).foregroundStyle(.secondary) }
+                        if let days = all["days"] as? Int, days > 0 { Text("\(days == 1 ? "أول يوم سوا" : days == 2 ? "يومين سوا" : "\(days) \(days < 11 ? "أيام" : "يوم") سوا")، \(all["messages"] as? Int ?? 0) رسالة").font(.footnote).foregroundStyle(.secondary) }
                     }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
                 }
                 Section {
@@ -836,7 +836,7 @@ struct PartRow: View {
         case .downloading(let x):
             HStack { ProgressView(value: x); Text("\(Int(x * 100))%").font(.footnote.monospacedDigit()); Button("وقّف") { parts.stop(group) }.font(.footnote) }
         case .missing:
-            Button("\(what) (\(Device.gigabytes(UInt64(parts.size(group)))))") { parts.download(group) }
+            Button { parts.download(group) } label: { HStack { Text(what).multilineTextAlignment(.leading); Spacer(); Text(Device.gigabytes(UInt64(parts.size(group)))).font(.footnote).foregroundStyle(.secondary) } }
         }
     }
 }

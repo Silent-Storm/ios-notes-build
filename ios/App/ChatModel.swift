@@ -197,10 +197,9 @@ final class ChatModel: ObservableObject {
         }
         if task["kind"] as? String == "photo" { _ = sendFromAlbum("", at: now + 2, kind: "moment"); return }
         guard let system = task["system"] as? String, let prompt = task["prompt"] as? String, (try? await quiet.open(path: file.path, graphics: false)) != nil else { return }
-        let r = await quiet.ask(system: system, prompt: prompt, grammar: nil, temperature: 0.8, limit: 80)
+        let texts = await drafts(quiet, system, prompt, 2)
         await quiet.close()
-        guard !active, r.status == ROOM_OK, (try? mind.call("fresh", ["text": r.text]))?["fresh"] as? Bool == true,
-              let parts = (try? mind.call("shape", ["text": r.text]))?["parts"] as? [String], !parts.isEmpty else { return }
+        guard !active, let parts = (try? mind.call("first", ["texts": texts, "kind": "soon"]))?["parts"] as? [String], !parts.isEmpty else { return }
         let at = Int(Date().timeIntervalSince1970) + 2
         let stored: [JSON] = parts.prefix(2).enumerated().map { ["text": $1, "at": at + $0 * 5] }
         for (i, id) in ids((try? mind.call("said", ["parts": stored, "kind": "moment"]))?["ids"]).enumerated() { Notices.shared.plan(id: id, text: parts[i], at: at + i * 5) }
@@ -861,9 +860,8 @@ final class ChatModel: ObservableObject {
                 guard let self, let task = try? self.mind.call("nudge"), task["none"] as? Bool == false, let system = task["system"] as? String, let prompt = task["prompt"] as? String else { return }
                 guard await pause(self.number(task["wait"]) ?? 120) else { return }
                 guard self.phase == .ready, self.active, !self.inCall, self.answering == nil, self.painting == nil, !self.typing else { return }
-                let r = await self.engine.ask(system: system, prompt: prompt, grammar: nil, temperature: 0.8, limit: 70)
-                guard !Task.isCancelled, r.status == ROOM_OK, (try? self.mind.call("fresh", ["text": r.text]))?["fresh"] as? Bool == true,
-                      let parts = (try? self.mind.call("shape", ["text": r.text]))?["parts"] as? [String], let first = parts.first else { return }
+                let texts = await self.drafts(self.engine, system, prompt, 3)
+                guard !Task.isCancelled, let parts = (try? self.mind.call("first", ["texts": texts, "kind": "nudge"]))?["parts"] as? [String], let first = parts.first else { return }
                 self.writing = true; self.showTyping()
                 let ok = await pause(self.typingTime(first))
                 self.writing = false
@@ -874,6 +872,17 @@ final class ChatModel: ObservableObject {
                 try? await self.planFirstMessages() // what she had ready for later was written before this
             }
         }
+    }
+
+    /// A few ways of saying it; the mind keeps the best or none.
+    private func drafts(_ brain: Engine, _ system: String, _ prompt: String, _ count: Int) async -> [String] {
+        var all: [String] = []
+        for _ in 0..<count {
+            let r = await brain.ask(system: system, prompt: prompt, grammar: nil, temperature: 0.85, limit: 60)
+            if Task.isCancelled { return [] }
+            if r.status == ROOM_OK { all.append(r.text) }
+        }
+        return all
     }
 
     private func planFirstMessages() async throws {
@@ -892,15 +901,9 @@ final class ChatModel: ObservableObject {
                 continue
             }
             guard let system = task["system"] as? String, let prompt = task["prompt"] as? String else { continue }
-            // A message she has nearly written before is not sent again.
-            var text = ""
-            for _ in 0..<3 {
-                let result = await engine.ask(system: system, prompt: prompt, grammar: nil, temperature: 0.8, limit: 70)
-                guard !Task.isCancelled, result.status == ROOM_OK else { return }
-                if try mind.call("fresh", ["text": result.text])["fresh"] as? Bool == true { text = result.text; break }
-            }
-            guard !text.isEmpty else { continue }
-            let parts = (try mind.call("shape", ["text": text])["parts"] as? [String] ?? []).prefix(2)
+            let texts = await drafts(engine, system, prompt, 3)
+            guard !Task.isCancelled else { return }
+            let parts = (try mind.call("first", ["texts": texts, "kind": kind])["parts"] as? [String] ?? []).prefix(2)
             guard !parts.isEmpty else { continue }
             let stored: [JSON] = parts.enumerated().map { i, part in
                 var one: JSON = ["text": part, "at": at + i * 4]

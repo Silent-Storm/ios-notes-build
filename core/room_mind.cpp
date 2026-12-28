@@ -738,7 +738,8 @@ struct room_mind {
         vector<string> lines; { string l; for (char c : text + "\n") if (c == '\n') { if (!trim(l).empty()) lines.push_back(l); l.clear(); } else l += c; }
         for (auto & x : tune().value("bank", json::array())) {
             double best = 0;
-            for (auto & u : x["u"]) { best = std::max(best, close(text, u)); for (auto & l : lines) best = std::max(best, close(l, u) * (l == lines.back() ? 0.97 : 0.8)); }
+            const bool tiny = x["l"] == "قصير"; // "طيب" alone is one thing, "طيب شو أحكيلهم" is another
+            for (auto & u : x["u"]) { if (tiny && plain(lines.empty() ? text : lines.back()) != plain(u)) continue; best = std::max(best, close(text, u)); for (auto & l : lines) best = std::max(best, close(l, u) * (l == lines.back() ? 0.97 : 0.8)); }
             if (!label.empty() && x["l"] == label) best = std::max(best + 0.15, 0.4);
             if (best < 0.34) continue;
             bool said = false; { string l; for (char c : x["r"].get<string>() + "\n") if (c == '\n') { said |= lately.count(plain(l)) > 0; l.clear(); } else l += c; }
@@ -814,6 +815,27 @@ struct room_mind {
         for (size_t at = 0; (at = t.find("«", at)) != string::npos;) { const size_t e = t.find("»", at); if (e == string::npos) break; if (plain(his).find(plain(t.substr(at + strlen("«"), e - at - strlen("«")))) == string::npos) v -= 4; at = e; }
         if (says(t, {"صباح الخير", "صباح النور"}) && !says(his, {"صباح*"}) && local(now, off).hour >= 12) v -= 3;
         return v;
+    }
+    // When she writes without being asked, the drafts are weighed the same way, and an empty one is not sent at all:
+    // then she takes one of the short lines she always has, or stays quiet.
+    json first_words(const json & texts, const string & kind) {
+        const string his = last_words(), mind = heart()["mind"]; const auto about = stems(his + "\n" + mind);
+        string best; double top = -0.6;
+        for (auto & x : texts) {
+            const string t = without_notes(own_dialect(x)); const auto w = words(t);
+            if (w.size() < 2 || !fresh(t) || canned(t) || bookish(t) || breaks_role(t) || explicit_words(t) || off_subject(t)) continue;
+            double v = -1.5 * hollow(t); int shared = 0; for (auto & s_ : stems(t)) shared += about.count(s_); v += 0.8 * std::min(shared, 2);
+            if (w.size() > 16) v -= 0.15 * (double) (w.size() - 16);
+            size_t q = 0; for (size_t at = 0; (at = t.find("؟", at)) != string::npos; at += strlen("؟")) ++q; if (q > 1) v -= (double) (q - 1);
+            if (says(t, {"صباح الخير", "صباح النور", "صباحو"}) != (kind == "morning")) v -= kind == "morning" ? 0.3 : 4;
+            if (says(t, {"تصبح على خير", "ليش ما رديت", "ليش ما بترد", "ما رديت علي"})) v -= 4;
+            if (says(t, {"انتي", "حبيبتي", "يا عمي"})) v -= 3;
+            if (v > top) { top = v; best = t; }
+        }
+        const bool own = !best.empty();
+        if (!own && kind != "nudge") { vector<string> v; for (auto & x : tune().value("later", json::object()).value(kind == "morning" || kind == "peace" ? kind : "soon", json::array())) if (fresh(x)) v.push_back(x); if (!v.empty()) best = v[in_turn(v.size(), "first" + kind)]; }
+        if (best.empty()) return {{"parts", json::array()}};
+        json o = shape(best, true); o["own"] = own; return o;
     }
     json choose(const json & texts, bool last) {
         const string his = unanswered(); const auto near = like(his, 3); const string w = wish(his);
@@ -1921,6 +1943,7 @@ struct room_mind {
         if (cmd == "life_forget") { run("DELETE FROM life WHERE id=?", {q.at("id")}); return json::object(); }
         if (cmd == "warm_line") { const json v = tune().value("warm", json::array()); return {{"text", v.empty() ? "" : v[in_turn(v.size(), "warm")].get<string>()}}; }
         if (cmd == "shape") return shape(q.at("text"), q.value("last", false));
+        if (cmd == "first") return first_words(q.at("texts"), q.value("kind", "soon"));
         if (cmd == "choose") return choose(q.at("texts"), q.value("last", false));
         if (cmd == "think") return think_task();
         if (cmd == "think_done") return think_done(q.at("text"), q.at("output"));
@@ -1947,7 +1970,8 @@ struct room_mind {
             const size_t a = out.find("فيها: "), b = out.find("مكتوب: ");
             if (a != string::npos) about = trim(out.substr(a + strlen("فيها: "), b == string::npos ? string::npos : b - a - strlen("فيها: ")));
             if (b != string::npos) written = trim(out.substr(b + strlen("مكتوب: ")));
-            if (words(written).empty() || says(written, {"لا يوجد", "ما في", "مش موجود"})) written = "";
+            if (words(written).empty() || says(written, {"لا يوجد", "ما في", "مش موجود"}) || overlap(stems(written), stems(about)) >= 0.75) written = ""; // with nothing written she tends to repeat what she saw
+            while (!about.empty() && (about.back() == '.' || about.back() == ' ')) about.pop_back();
             auto rows = run("SELECT extra FROM message WHERE id=?", {q.at("id")});
             json x = rows.empty() || rows[0]["extra"].is_null() ? json::object() : json::parse(rows[0]["extra"].get<string>());
             x["about"] = cut(about, 240) + (written.empty() ? "" : "، ومكتوب عليها: " + cut(written, 240));

@@ -57,6 +57,12 @@ int main(int argc, char ** argv) {
             json parts = json::array(); for (auto & p : shape["parts"]) { printf("SHE  %s\n", p.get<string>().c_str()); parts.push_back({{"text", p}, {"at", T + 2}}); }
             T += 3; call({{"do", "said"}, {"parts", parts}}); T += 40;
         }
+        if (c == 1 || c == 3 || c == 5 || c == 7 || c == 8 || c == 18) { // what she writes when he is silent
+            auto weigh = [&](const json & t, const char * kind) { json d = json::array(); for (int i = 0; i < 3; ++i) d.push_back(ask(t, 0.85f, 60)); auto r = call({{"do", "first"}, {"texts", d}, {"kind", kind}}); for (auto & x : d) { string o = x; for (auto & ch : o) if (ch == '\n') ch = '|'; printf("       %s\n", o.c_str()); } printf("%s%s  %s\n", kind, r["own"] == true ? "" : " (ready line)", r["parts"].dump().c_str()); };
+            auto nu = call({{"do", "nudge"}}); if (nu["none"] == false) weigh(nu, "nudge");
+            T += 70; for (auto & t : call({{"do", "reach_out"}})["tasks"]) if (t.contains("prompt")) weigh(t, t["kind"].get<string>().c_str()); else printf("%s\n", t["kind"].get<string>().c_str());
+            auto co = call({{"do", "call_open"}}); printf("CALL %s\n", ask(co, 0.8f, 40).c_str());
+        }
         room_mind_close(m);
     }
     printf("\nTALK RESULT drafts %d, own words %d, more drafts %d, thought %d (%.0f ms each), first word %.0f ms, whole %.0f ms, read %d tokens each\n", answers, wrong, twice, thought, think_ms / std::max(thought, 1), first_ms / answers, all_ms / answers, reread / answers);
