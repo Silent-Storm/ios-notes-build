@@ -387,7 +387,7 @@ final class ChatModel: ObservableObject {
             // Before some answers she thinks: what does he mean, how does he feel, what does he need from her.
             let idea = try mind.call("think")
             if idea["none"] as? Bool == false, let q = idea["prompt"] as? String, let system = idea["system"] as? String, let about = idea["text"] as? String {
-                let r = await engine.ask(system: system, prompt: q, grammar: idea["grammar"] as? String, temperature: 0.1, limit: 8)
+                let r = await engine.ask(system: system, prompt: q, grammar: idea["grammar"] as? String, temperature: 0.3, limit: 90)
                 guard !Task.isCancelled else { return }
                 if r.status == ROOM_OK || r.status == ROOM_TRUNCATED { try mind.call("think_done", ["text": about, "output": r.text]) }
             }

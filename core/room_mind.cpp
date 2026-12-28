@@ -734,15 +734,13 @@ struct room_mind {
     // The nearest things she has an answer for. What she said lately is not offered again.
     vector<match> like(const string & text, size_t most) {
         std::set<string> lately; for (auto & r : run("SELECT text FROM (SELECT id, text FROM message WHERE mine=0 AND at<=? ORDER BY id DESC LIMIT 80)", {now})) lately.insert(plain(r["text"]));
-        const json known = setting("situation", nullptr); const string label = known.is_object() && known.value("text", "") == text ? known.value("label", "") : "";
         vector<match> v;
         vector<string> lines; { string l; for (char c : text + "\n") if (c == '\n') { if (!trim(l).empty()) lines.push_back(l); l.clear(); } else l += c; }
         for (auto & x : tune().value("bank", json::array())) {
             double best = 0;
             const bool tiny = x["l"] == "قصير"; // "طيب" alone is one thing, "طيب شو أحكيلهم" is another
             for (auto & u : x["u"]) { if (tiny && plain(lines.empty() ? text : lines.back()) != plain(u)) continue; best = std::max(best, close(text, u)); for (auto & l : lines) best = std::max(best, close(l, u) * (l == lines.back() ? 0.97 : 0.8)); }
-            if (!label.empty() && x["l"] == label) best = std::max(best + 0.15, 0.4);
-            if (best < 0.34) continue;
+            if (best < 0.55) continue; // half alike is another story, and a wrong example is worse than none
             bool said = false; { string l; for (char c : x["r"].get<string>() + "\n") if (c == '\n') { said |= lately.count(plain(l)) > 0; l.clear(); } else l += c; }
             if (!said) v.push_back({best, x});
         }
@@ -758,26 +756,39 @@ struct room_mind {
     // What she thinks before she writes: what is going on with him here? Plain messages need no thinking; for the others the brain
     // names the situation once, and her answer starts from there.
     bool deserves_thought(const string & t) {
-        if (danger(t) || laughing(t) || greeting(t) || words(t).size() < 3) return false;
+        if (danger(t) || laughing(t) || greeting(t) || words(t).size() < 2) return false;
         const auto v = like(t, 1); return v.empty() || v[0].score < 0.6;
     }
     json think_task() {
         const json none = {{"none", true}};
         const string text = unanswered(), w = wish(text);
-        const json bank = tune().value("bank", json::array());
-        if (text.empty() || bank.empty() || !deserves_thought(text) || (!w.empty() && w != "longing") || out_of_role(text)) return none;
+        if (text.empty() || !deserves_thought(text) || (!w.empty() && w != "longing") || out_of_role(text)) return none;
         const json known = setting("situation", nullptr); if (known.is_object() && known.value("text", "") == text) return none;
-        string shown_, labels; std::map<string, int> times;
-        for (auto & x : bank) { const string l = x["l"]; if (times[l]++ == 0) labels += string(labels.empty() ? "" : " | ") + "\"" + l + "\""; if (times[l] <= 3) shown_ += x["u"].back().get<string>() + " = " + l + "\n"; }
-        string before; for (auto & x : run("SELECT text FROM message WHERE mine=0 AND kind!='later' AND at<=? ORDER BY id DESC LIMIT 1", {now})) before = cut(x["text"], 90);
+        // The small brain understands Palestinian well but finds it hard to think in it. So she thinks in the language it knows best,
+        // what happened and what one would say to him, and only the saying is Palestinian. The thought is never shown.
+        string talk; int n = 0; for (auto & x : run("SELECT mine, text FROM (SELECT id, mine, text FROM message WHERE at<=? AND kind!='later' AND (media IS NULL OR media!='call') AND id<=(SELECT coalesce(max(id),0) FROM message WHERE mine=0 AND kind!='later' AND at<=?) ORDER BY id DESC LIMIT 6) ORDER BY id", {now, now})) if (!forbidden(x["text"])) { string l = cut(x["text"], 140); for (auto & c : l) if (c == '\n') c = ' '; talk += string(x["mine"] == 1 ? "He: " : "She: ") + l + "\n"; ++n; }
         string one = text; for (auto & c : one) if (c == '\n') c = ' ';
-        return {{"none", false}, {"text", text}, {"system", "بتصنّف رسالة شب لبنت قريبة منه حسب الموقف اللي هو فيه. كلمة أو كلمتين بس."}, {"limit", 8},
-            {"prompt", shown_ + "\n" + (before.empty() ? "" : "(هي حكت قبلها: " + before + ")\n") + cut(one, 260) + " ="}, {"grammar", "root ::= \" \"? (" + labels + ")"}};
+        const string who = tune().value("role", false) ? "the man she loves" : "her friend";
+        return {{"none", false}, {"text", text}, {"limit", 90}, {"system", "You read Palestinian Arabic texts perfectly. You work out what " + who + " just told a warm, quick, 24-year-old woman, and the one short thing she would text back. She reacts to the exact thing he said: she picks one concrete detail and asks about it, takes his side, teases him a little or gives a small practical idea. Never general questions such as 'what is wrong' or 'tell me more'."},
+            {"prompt", string("He: المدير صرخ علي قدام الكل\nhappened: his boss yelled at him in front of everybody\nfeels: humiliated\nsay: In front of everybody? That is low. Did you answer him?\n\n"
+                "He: لقيت مفتاح بالشارع\nhappened: he found a key in the street\nfeels: curious\nsay: A car key or a house key? Leave it at the nearest shop, somebody is going crazy looking for it.\n\n"
+                "He: صاحبي نسي موعدنا\nhappened: his friend forgot their meeting\nfeels: let down\nsay: And you were standing there waiting? Next time he pays for the coffee.\n\n"
+                "He: رح أصبغ الباب أحمر\nhappened: he is going to paint the door red\nfeels: excited\nsay: Red? The whole street will know your house now. Which red, dark or bright?\n\n"
+                "He: لسا بستنى الدور\nhappened: he is still waiting for his turn\nfeels: bored\nsay: How many people are in front of you? Talk to me until they call you.\n\n"
+                "Now this one.\n") + talk + "He: " + cut(one, 300) + "\nhappened:"},
+            {"grammar", "root ::= \" \" l \"\\nfeels: \" f \"\\nsay: \" y\nl ::= [a-zA-Z0-9 ,.'-]{4,110}\nf ::= [a-z ,]{3,30}\ny ::= [a-zA-Z0-9 ,.'?!-]{6,150}"}};
     }
     json think_done(const string & text, const string & out) {
-        const string l = trim(out); bool ok = false; for (auto & x : tune().value("bank", json::array())) ok |= x["l"] == l;
-        set("situation", {{"text", text}, {"label", ok ? l : ""}});
-        return {{"label", ok ? l : ""}};
+        auto field = [&](const string & k) { size_t a = out.find(k); if (a == string::npos) return string(); a += k.size(); return trim(out.substr(a, out.find('\n', a) - a)); };
+        json t = {{"text", text}, {"happened", trim(out.substr(0, out.find('\n')))}, {"feels", field("feels: ")}, {"say", field("say: ")}};
+        for (auto k : {"happened", "say"}) if (!decent(t[k])) t[k] = "";
+        set("situation", t);
+        return t;
+    }
+    string thought_line(const string & text) {
+        const json t = setting("situation", nullptr);
+        if (!t.is_object() || t.value("text", "") != text || t.value("say", "").empty()) return "";
+        return "معنى كلامه: " + t.value("happened", "") + ". هو حاسس: " + t.value("feels", "") + ". فكرتك اللي بدك تبعتيها: «" + t.value("say", "") + "» احكيها بالفلسطيني بكلامك إنتِ، زي رسالة واتساب، بدون ترجمة حرفية. ";
     }
     // ---------- her drafts ----------
     // She writes a few and sends the one a girl would send. What counts can be said in rules, so the choice is the same every time.
@@ -891,7 +902,7 @@ struct room_mind {
         else if (w == "voice") notes += "هو بده يسمع صوتك، ورسالتك هاي رح تنسمع بصوتك. ابدأي فورًا بالحكي نفسه، زي مكالمة، بثلاث أو أربع جمل قصار عن آخر حكيكم وعنه. لا تحكي إن صار معك إشي، ولا توصفي صوتك. ";
         else if (w == "call") notes += "هو بده يحكي معك صوت. احكيله بجملة إنك رح تتصلي فيه هسا. ";
         else if (sent_photo()) notes += !photo_read() ? "هو بعتلك صورة بس ما فتحت عندك. احكيله إنها ما فتحت واسأليه شو فيها. " : "هو بعتلك صورة. علّقي على إشي محدد فيها زي ما بتعلق وحدة على صورة من حبيبها، وإذا مكتوب عليها إشي مهم احكيله إياه. ";
-        else if (w != "time") { notes += move_for(text); }
+        else if (w != "time") { const string own = thought_line(text); notes += own.empty() ? move_for(text) : own; }
         notes += length_line(text, w);
         if (w.empty() || w == "longing") { const string o = like_line(text); if (!o.empty()) notes += "\n" + o; }
         return t + "\n\n(" + trim(notes) + ")";
