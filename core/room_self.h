@@ -44,9 +44,24 @@ static string world_question(const string & t) { // the words worth looking up, 
     if (!starts.count(w[0]) && !(w.size() > 1 && starts.count(w[1]))) return "";
     if (w[0] == "كيف" && w.size() > 1 && her_verb(w[1])) return "";
     { string rest; for (auto & x : w) if (x != "بتعرفي" && x != "تعرفي" && x != "احكيلي" && x != "قوليلي") rest += x + " "; if (to_her(rest)) return ""; }
+    static const std::set<string> do_ = {"اطبخ", "اشتري", "احضر", "اقرا", "اهدي", "اتعلم", "اتفرج"}, or_ = {"اغير", "اشتري", "اترك", "اسافر", "اتعلم", "ادرس", "ابيع", "احكي", "اعتذر", "اسامح"};
+    const bool with_her = says(t, {"معك", "الك", "عندك", "نفسك", "احكيلك"});
+    if (!with_her && w.size() > 1 && ((w[0] == "شو" && do_.count(w[1])) || (or_.count(w[0]) && std::count(w.begin(), w.end(), "ولا")))) { string all; for (size_t i = 0; i < w.size() && i < 6; ++i) all += (i ? " " : "") + w[i]; return all; }
     string o; int n = 0; static const std::set<string> fine = {"بتعرفي", "تعرفي", "احكيلي", "قوليلي"};
     for (auto & x : w) { if ((mine.count(x) && x != "في" && !(x == "لازم" && (w[0] == "ليش" || w[0] == "كم" || w[0] == "كيف"))) || ours.count(x)) return ""; if (her_verb(x) && !fine.count(x)) return ""; if (!ask.count(x) && n < 5) { o += (o.empty() ? "" : " ") + x; ++n; } }
     return n ? o : "";
+}
+
+// Things a small brain gets wrong and somebody could be hurt by: what is true about them, for her to say in her own words.
+static string sure_of(const string & t) {
+    const auto w = words(t); auto any = [&](std::initializer_list<const char *> l) { for (auto & x : w) for (auto k : l) if (x == k || x == string("ال") + k || x == string("ل") + k || x == string("و") + k) return true; return false; };
+    const bool ate = any({"اكلت", "اكل", "بلعت", "بلع", "بلعنا", "شربت", "شرب", "باكل", "اشرب", "بشرب", "بلعها", "بلعت"});
+    if (ate && any({"مغناطيس", "مغنطيس", "بطاريه", "بطاريات", "مغناطيسات"})) return "Swallowing a magnet or a battery is dangerous even with no pain: they can hurt the bowel. If it really happened, go to the hospital at once and do not wait.";
+    if (any({"كلور", "اكونوميكا"}) && any({"اخلط", "خلط", "خلطت", "مع", "بخلط", "نخلط"})) return "Never mix bleach with acid or other cleaners: it makes a poisonous gas. If it was mixed, leave the room and open the windows.";
+    if (ate && any({"كلور", "اكونوميكا", "اسيد", "منظف", "بنزين", "كاز"})) return "It is poisonous. Do not make yourself vomit; call the emergency number 101 or go to the hospital at once.";
+    if (any({"فحم", "كانون", "منقل", "مولد"}) && any({"جوا", "بالغرفه", "الغرفه", "بالبيت", "مسكر", "انام"})) return "Burning coal or a generator inside a closed room can kill quietly, by a gas without a smell. Only outside or with open windows, and never while sleeping.";
+    if (any({"زيت", "مقلي", "مقلايه"}) && any({"حريقه", "ولع", "ولعت", "نار", "بيحترق", "احترق"})) return "Never pour water on burning oil. Turn off the gas and cover the pan with a lid.";
+    return "";
 }
 
 // ---------- is it him? ----------

@@ -1,6 +1,11 @@
 // Everyday Palestinian words a small brain misreads, with what they mean. It gets them beside his message when they occur.
 #pragma once
 static const char * const everyday_words[][2] = {
+    {"ابطل دخان", "quit smoking cigarettes"},
+    {"أبطل الدخان", "quit smoking cigarettes"},
+    {"ابطل تدخين", "quit smoking cigarettes"},
+    {"أترك الدخان", "quit smoking cigarettes"},
+    {"بطلت دخان", "I quit smoking"},
     {"ركبتي", "my knee"},
     {"منفخة", "swollen"},
     {"منفخ", "swollen"},

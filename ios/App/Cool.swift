@@ -6,9 +6,7 @@ import UIKit
 enum Cool {
     /// 0 cool, 1 warm: nothing on the side; 2 hot: one draft, short thoughts; 3 very hot: only his answer.
     static var level: Int {
-        #if DEBUG
         if let forced { return forced }
-        #endif
         let p = ProcessInfo.processInfo
         var n: Int
         switch p.thermalState { case .nominal: n = 0; case .fair: n = 1; case .serious: n = 2; case .critical: n = 3; @unknown default: n = 1 }
@@ -19,7 +17,7 @@ enum Cool {
         if p.isLowPowerModeEnabled || (!charging && (Device.battery ?? 100) < 15) { n = max(n, 2) }
         return min(n, 3)
     }
-    static var forced: Int?
+    static var forced: Int? // only the self test sets it
 
     /// Side work: learning beyond the last message, reading up on things, statuses, first messages.
     static var side: Bool { level < 2 }
