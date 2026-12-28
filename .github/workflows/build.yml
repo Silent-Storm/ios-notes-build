@@ -1,14 +1,15 @@
 name: build
 on:
   workflow_dispatch: # only by hand: every minute counts
-concurrency: { group: "${{ github.workflow }}", cancel-in-progress: true }
+    inputs: { mac: { description: "which Mac", default: "macos-15" } }
+concurrency: { group: "${{ github.workflow }}-${{ inputs.mac }}", cancel-in-progress: true }
 permissions:
   contents: write
 env:
   LLAMA_TAG: b13721
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: ${{ inputs.mac }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
