@@ -725,7 +725,7 @@ struct room_mind {
     }
     // ---------- situations ----------
     static double close(const string & a, const string & b) { // how much two short messages say the same
-        static const std::set<string> light = stems("معي عندي انا اليوم هسا بدي في كثير هاد هاي كان شو من على عن مع ما");
+        static const std::set<string> light = stems("معي عندي انا اليوم هسا بدي في كثير هاد هاي كان اشي ولا لسا شو من على عن مع ما");
         auto heavy = [](std::set<string> v) { auto o = v; for (auto & w : light) o.erase(w); return o.empty() ? v : o; };
         const auto x = heavy(stems(a)), y = heavy(stems(b)); if (x.empty() || y.empty()) return plain(a) == plain(b) ? 1 : 0;
         double both = 0; for (auto & w : x) both += y.count(w);
@@ -740,7 +740,8 @@ struct room_mind {
         for (auto & x : tune().value("bank", json::array())) {
             double best = 0;
             const bool tiny = x["l"] == "قصير"; // "طيب" alone is one thing, "طيب شو أحكيلهم" is another
-            for (auto & u : x["u"]) { if (tiny && plain(lines.empty() ? text : lines.back()) != plain(u)) continue; best = std::max(best, close(text, u)); for (auto & l : lines) best = std::max(best, close(l, u) * (l == lines.back() ? 0.97 : 0.8)); }
+            const bool third = says(text, {"شكلها", "شكله", "شكلهم"}); // "she looks hungry" is not "I am hungry"
+            for (auto & u : x["u"]) { if (third && !says(u, {"شكلها", "شكله", "شكلهم"})) continue; if (tiny && plain(lines.empty() ? text : lines.back()) != plain(u)) continue; best = std::max(best, close(text, u)); for (auto & l : lines) best = std::max(best, close(l, u) * (l == lines.back() ? 0.97 : 0.8)); }
             if (best < 0.55) continue; // half alike is another story, and a wrong example is worse than none
             bool said = false; { string l; for (char c : x["r"].get<string>() + "\n") if (c == '\n') { said |= lately.count(plain(l)) > 0; l.clear(); } else l += c; }
             if (!said) v.push_back({best, x});
@@ -812,7 +813,7 @@ struct room_mind {
         return o;
     }
     static int hollow(const string & t) { // sentences that fit under any message, and so under none
-        static const std::initializer_list<const char *> all[] = {{"بالضبط", "بالزبط"}, {"شو اللي"}, {"احكيلي شو"}, {"احكيلي كل", "خبرني كل", "كل اشي"}, {"يا عمي", "يا عمو"}, {"شو صار معك", "شو في جديد", "شو اخبارك"}, {"انا بسمعك", "انا هون عشانك", "انا موجوده"}, {"بقلبك", "ببالك بالضبط", "بتفكر فيه"},
+        static const std::initializer_list<const char *> all[] = {{"بالضبط", "بالزبط"}, {"شو اللي"}, {"احكيلي شو"}, {"احكيلي كل", "خبرني كل", "كل اشي"}, {"يا عمي", "يا عمو", "يا زلمه", "يا رجل"}, {"شو صار معك", "شو في جديد", "شو اخبارك"}, {"انا بسمعك", "انا هون عشانك", "انا موجوده"}, {"بقلبك", "ببالك بالضبط", "بتفكر فيه"},
             {"فضفض*"}, {"لا تقلق", "كل شي بيمشي", "كل اشي رح يكون"}, {"شو قصدك"}, {"شو يعني"}, {"بشوفك و*"}, {"يا سلام"}, {"بالتفصيل"}, {"انا كمان بحس"}, {"احساس*"}, {"جد عنجد"}};
         int n = 0; for (auto & x : all) n += says(t, x); return n;
     }
@@ -1119,7 +1120,9 @@ struct room_mind {
     }
     static string own_dialect(const string & s) {
         static const std::map<string, string> own = {{"هلأ", "هسا"}, {"هلق", "هسا"}, {"هلئ", "هسا"}, {"هلّأ", "هسا"}, {"شي", "إشي"}, {"هالشي", "هالإشي"}, {"إيش", "شو"}, {"ايش", "شو"}, {"كتير", "كثير"}, {"الآن", "هسا"}, {"أيضاً", "كمان"}, {"أيضًا", "كمان"},
-            {"أريد", "بدي"}, {"ماذا", "شو"}, {"لماذا", "ليش"}, {"منشان", "عشان"}, {"مشان", "عشان"}, {"فيني", "بقدر"}, {"مو", "مش"}, {"الحين", "هسا"}, {"إيه", "آه"}, {"بدو", "بده"}, {"شيء", "إشي"}, {"كلشي", "كل إشي"}, {"عنجد", "عن جد"}, {"أيش", "شو"}, {"ليك", "شوف"}, {"هيدا", "هاد"}, {"هيدي", "هاي"}};
+            {"أريد", "بدي"}, {"ماذا", "شو"}, {"لماذا", "ليش"}, {"منشان", "عشان"}, {"مشان", "عشان"}, {"فيني", "بقدر"}, {"مو", "مش"}, {"الحين", "هسا"}, {"إيه", "آه"}, {"بدو", "بده"}, {"شيء", "إشي"}, {"كلشي", "كل إشي"}, {"عنجد", "عن جد"}, {"أيش", "شو"}, {"ليك", "شوف"}, {"هلا؟", "هسا؟"}, {"بدنا نعمل", "بدنا نعمل"},
+            // He is a man: what she says to him in the feminine is a slip.
+            {"خبريني", "خبرني"}, {"قوليلي", "قوللي"}, {"قولي", "قول"}, {"اسمعي", "اسمع"}, {"شوفي", "شوف"}, {"بتعرفي", "بتعرف"}, {"بتفكري", "بتفكر"}, {"بتذكري", "بتذكر"}, {"بتذكريه", "بتذكره"}, {"تسمعيها", "تسمعها"}, {"تسمعي", "تسمع"}, {"تعملي", "تعمل"}, {"تشوفي", "تشوف"}, {"تحكي", "تحكي"}, {"روحي،", "روح،"}, {"إنتي", "إنت"}, {"عليكي", "عليك"}, {"كتير", "كثير"}, {"تانية", "ثانية"}, {"دايماً", "دايمًا"}, {"بتسوي", "بتعمل"}, {"راح", "راح"}, {"هيدا", "هاد"}, {"هيدي", "هاي"}};
         string o, w;
         auto put = [&] { auto f = own.find(w); o += f == own.end() ? w : f->second; w.clear(); };
         for (uint32_t c : decode(s)) {
