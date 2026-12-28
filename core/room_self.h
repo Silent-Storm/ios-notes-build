@@ -1,0 +1,60 @@
+// What makes her somebody: questions about herself, never denying she has a life, never repeating a sentence somebody wrote for her,
+// questions about the world, and noticing that another person is holding his phone. Plain rules, no model.
+#pragma once
+static bool her_verb(const string & w) { // بتحبي، تسافري، اكلتي: a verb said to her
+    static const std::set<string> past = {"اكلتي", "رحتي", "درستي", "عملتي", "كنتي", "نمتي", "شفتي", "سمعتي", "لبستي", "طبختي", "صحيتي", "عيطتي", "حلمتي", "سافرتي", "حبيتي", "شربتي", "تغديتي", "تعشيتي", "فطرتي", "اشتغلتي", "صرتي", "ندمتي", "زعلتي", "قريتي", "ربحتي", "جربتي", "اشتريتي", "خفتي", "ضحكتي", "انولدتي", "فكرتي", "تعلمتي", "طلعتي", "وقعتي", "رقصتي", "غنيتي", "رسمتي", "مرضتي"};
+    if (past.count(w)) return true;
+    const auto v = decode(w); if (v.size() < 4 || v.back() != 0x64A) return false;
+    return v[0] == 0x62A || (v[0] == 0x628 && v[1] == 0x62A);
+}
+static bool to_her(const string & t) {
+    for (auto & w : words(t)) if (her_verb(w) || w == "انتي" || w == "عندك" || w == "رايك" || w == "نفسك" || w == "بدك" || w == "الك" || w == "المفضل" || w == "المفضله" || w == "عنك" || w == "حالك") return true;
+    return false;
+}
+// "ما بقدر آكل", "ما عندي أكلة مفضلة", "أنا مجرد...": the sentences that spoil everything. "ما بوكل باذنجان" is a taste and stays.
+static bool denies_herself(const string & all) {
+    static const std::set<string> body = {"اكل", "اوكل", "بوكل", "باكل", "اتذوق", "بتذوق", "اشرب", "بشرب", "البس", "بلبس", "احلم", "بحلم", "اسافر", "بسافر", "اطبخ", "بطبخ", "احس", "بحس", "اشم", "بشم", "المس", "بلمس", "امشي", "بمشي", "اطلع", "بطلع", "ابكي", "ببكي", "اعيط", "بعيط", "اتعب", "بتعب", "امرض", "بمرض", "اسوق", "بسوق", "ارقص", "برقص", "اسبح", "بسبح", "اكبر", "بكبر", "انام", "اشتغل", "بشتغل", "اعيش", "بعيش", "اجرب", "بجرب"};
+    static const std::set<string> open = {"اشي", "اكل", "زي", "مثل", "متل", "ولا", "ابدا", "اصلا", "عن", "لاني", "لانه", "بس", "الاكل", "طعام", "مشاعر", "اشياء", "فعليا", "حقيقي", "وما", "انا", "عشان"};
+    static const std::set<string> own = {"جسم", "جسد", "احلام", "حلم", "مشاعر", "احاسيس", "ذكريات", "طفوله", "اهل", "عيله", "عمر", "راي", "ذوق", "تفضيلات", "تفضيل", "شكل", "حياه", "معده", "شغل"};
+    string s; vector<string> lines; for (auto c : decode(all + "\n")) { if (c == '\n' || c == '.' || c == '!' || c == 0x61F || c == 0x60C || c == ',') { if (!words(s).empty()) lines.push_back(s); s.clear(); } else s += encode({c}); }
+    for (auto & l : lines) {
+        if (says(l, {"انا مجرد", "زي البشر", "مثل البشر", "متل البشر", "مش انسانه", "مش بشر", "ما عندي اشي مفضل", "ما بفرق عندي اللون", "كوني", "بصفتي", "تجربه بشريه", "ما الي طعم", "مش موجوده عن جد"})) return true;
+        const auto w = words(l);
+        for (size_t i = 0; i < w.size(); ++i) {
+            const bool no = w[i] == "ما" || w[i] == "مش" || w[i] == "ولا" || w[i] == "لا"; if (!no) continue;
+            size_t k = i + 1; if (k < w.size() && (w[k] == "بقدر" || w[k] == "بعرف" || w[k] == "قادره" || w[k] == "اقدر")) { if (w[k] != "بعرف" && k + 1 < w.size() && body.count(w[k + 1]) && w[k + 1] != "انام" && (k + 2 >= w.size() || open.count(w[k + 2]) || w[k + 1] == "اتذوق")) return true; continue; }
+            if (k < w.size() && body.count(w[k]) && w[k] != "بحس" && (k + 1 >= w.size() || open.count(w[k + 1])) && w.size() <= 6) return true;
+            if (k < w.size() && w[k] == "بحس" && (k + 1 >= w.size() || w[k + 1] == "زي" || w[k + 1] == "بالطعم" || w[k + 1] == "بالمشاعر")) return true;
+            if (k + 1 < w.size() && (w[k] == "عندي" || w[k] == "الي")) { if (own.count(w[k + 1]) && w[k + 1] != "شغل") return true; for (size_t j = k + 1; j < w.size() && j < k + 4; ++j) if (w[j].rfind("مفضل", 0) == 0 || w[j] == "محدد" || w[j] == "محدده" || w[j] == "معين" || w[j] == "معينه") return true; }
+        }
+    }
+    return false;
+}
+// A question about the world, not about him, her or the two of them: it deserves a true answer.
+static string world_question(const string & t) { // the words worth looking up, or nothing
+    static const std::set<string> mine = {"انا", "اني", "معي", "عندي", "عني", "في", "شغلي", "امي", "ابوي", "اهلي", "بيتي", "صاحبي", "اعمل", "اروح", "احكي", "البس", "اوكل", "اكل", "اجي", "بقدر", "بدي", "لازم", "احنا", "بيننا", "حكيت", "حكيتلك", "قلتلك", "اليوم", "هسا", "مبارح", "بكرا", "رحت", "كنت", "عملت", "اطبخ", "انام", "نروح", "نعمل", "نطلع", "ناكل"};
+    static const std::set<string> ask = {"ليش", "كيف", "مين", "شو", "وين", "كم", "قديش", "ايمتي", "امتي", "هل", "اي", "يعني", "معني", "الفرق", "بين", "هو", "هي", "هم", "سبب", "اكبر", "اصغر", "اول", "اطول", "اسرع", "بتعرفي", "تعرفي", "قوليلي", "احكيلي", "عن", "بالزبط", "بالضبط", "عاصمه", "اخترع", "اكتشف", "طيب", "من", "على", "علي", "الي", "ايش", "صار", "كان", "كانت", "بيصير", "بتصير", "بيكون", "بتكون", "يا", "ولا", "و", "انه", "انو", "كل", "بسنه", "سنه", "شي", "اشي", "في", "ما", "لما"};
+    static const std::set<string> ours = {"مالك", "يومك", "نهارك", "شغلك", "مزاجك", "صحتك", "بتعملي", "وينك", "كيفك", "رايك", "صوتك", "الساعه", "الوقت", "حبيبتي", "اخبارك", "الاخبار", "عامله", "القصه", "الموضوع", "السبب", "قصدك", "هاد", "هاي", "هداك", "هديك"};
+    const auto w = words(t); if (w.size() < 3 || w.size() > 16) return "";
+    static const std::set<string> starts = {"ليش", "كيف", "مين", "شو", "وين", "كم", "قديش", "ايمتي", "امتي", "هل", "بتعرفي", "ايش", "طيب", "مين", "اي"};
+    if (!starts.count(w[0]) && !(w.size() > 1 && starts.count(w[1]))) return "";
+    if (w[0] == "كيف" && w.size() > 1 && her_verb(w[1])) return "";
+    string o; int n = 0; static const std::set<string> fine = {"بتعرفي", "تعرفي", "احكيلي", "قوليلي"};
+    for (auto & x : w) { if ((mine.count(x) && x != "في") || ours.count(x)) return ""; if (her_verb(x) && !fine.count(x)) return ""; if (!ask.count(x) && n < 5) { o += (o.empty() ? "" : " ") + x; ++n; } }
+    return n ? o : "";
+}
+
+// ---------- is it him? ----------
+// He says so, or somebody else says so. The rest is a feeling, from how the letters run.
+static int says_other(const string & t) { // 2 a child, 1 somebody else, -1 it is him again
+    if (says(t, {"انا هو", "انا مش حدا ثاني", "هاد انا", "هاي انا", "انا حبيبك", "ولك انا", "رجعتلك انا", "انا نفسه", "مش حدا غيري"})) return -1;
+    if (says(t, {"انا بنته", "انا ابنه", "بابا بالشغل", "تلفون بابا", "تلفون ابوي", "تلفون البابا", "انا عمري 5", "انا عمري 6", "انا عمري 7", "انا عمري 8", "انا عمري 9", "انا عمري 10", "انا عمري 11", "انا عمري 12", "عمري سبع سنين", "عمري ست سنين", "عمري ثمن سنين", "عمري خمس سنين", "عمري تسع سنين", "عمري عشر سنين", "انا بالصف الاول", "انا بالصف الثاني", "انا بالصف الثالث", "انا بالصف الرابع", "انا صغيره", "انا ولد صغير", "انا بنت صغيره", "انا طفل", "انا طفله"})) return 2;
+    if (says(t, {"انا مش هو", "مش صاحب التلفون", "صاحب التلفون مش", "انا اخوه", "انا اخته", "انا امه", "انا ابوه", "انا مرته", "انا زوجته", "انا صاحبه", "انا ابن عمه", "انا خطيبته", "تلفون اخوي", "تلفون صاحبي", "تلفون جوزي", "تلفون زوجي", "هاد مش تلفوني", "لقيت التلفون", "لقيت هالتلفون"})) return 1;
+    return 0;
+}
+struct letters { // three letters at a time, spelling included: the hand of whoever types
+    std::map<string, int> n; long long all = 0;
+    static vector<string> cut_(const string & t) { auto v = decode(" " + t + " "); vector<string> o; for (size_t i = 0; i + 2 < v.size(); ++i) o.push_back(encode({v[i], v[i + 1], v[i + 2]})); return o; }
+    void add(const string & t) { for (auto & x : cut_(t)) { ++n[x]; ++all; } }
+    double fit(const string & t) const { double s = 0; int k = 0; for (auto & x : cut_(t)) { auto f = n.find(x); s += std::log((f == n.end() ? 0.2 : f->second + 0.2) / ((double) all + 3000)); ++k; } return k ? s / k : 0; }
+};
