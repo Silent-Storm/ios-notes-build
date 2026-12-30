@@ -1,0 +1,121 @@
+"""يعلّم عقلًا خامًا من ملف التدريب، وينتج عقلًا واحدًا كاملًا.
+البيانات: صفحات محادثات فقط. الخسارة تُحسب على كلامها هي وحدها، فلا تتعلم أن تكتب مكانه."""
+import argparse, copy, gc, json, math, os, random, re, sys, time
+import torch
+
+def pages(text, me):
+    """ملف التدريب إلى صفحات: كل صفحة نص مع مقاطع كلامها."""
+    out = []
+    for block in re.split(r"\n\s*\n", text.replace("\r", "")):
+        lines = [l.strip() for l in block.split("\n") if l.strip()]
+        if not lines: continue
+        if lines[0].startswith("##"):  # صفحة من «مين هي»: تُقرأ كلها
+            t = "\n".join(l.lstrip("# ") for l in lines) + "\n"; out.append((t, [(0, len(t))], True)); continue
+        if not lines[0].startswith("#"): lines.insert(0, "#")
+        out.append(page(lines, me))
+    return [p for p in out if p[1]]
+
+def page(lines, me):
+    t, spans = "", []
+    for i, l in enumerate(lines):
+        if l.startswith(me + ":"):
+            a = len(t) + len(me) + 1; t += l + "\n"
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""   # أين تتوقف: بداية السطر التالي من كلامها أيضًا
+            spans.append((a, len(t) + (1 if nxt.startswith("#") else nxt.find(":") + 1 if nxt else 0)))
+        else: t += l + "\n"
+    return t, spans, False
+
+def encode(tok, p, limit):
+    text, spans, _ = p
+    e = tok(text, add_special_tokens=False, return_offsets_mapping=True)
+    ids = [tok.bos_token_id] + e["input_ids"]; lab = [-100]
+    for (a, b), i in zip(e["offset_mapping"], e["input_ids"]): lab.append(i if any(a >= x and a < y for x, y in spans) and b > a else -100)
+    if lab[-1] != -100: ids.append(tok.eos_token_id); lab.append(tok.eos_token_id)
+    return ids[:limit], lab[:limit]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True); ap.add_argument("--config", required=True); ap.add_argument("--model", required=True)
+    ap.add_argument("--out", required=True); ap.add_argument("--report", required=True); ap.add_argument("--minutes", type=float, default=600)
+    a = ap.parse_args()
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from peft import LoraConfig, get_peft_model
+    from peft.utils import get_peft_model_state_dict, set_peft_model_state_dict
+    cfg = json.load(open(a.config, encoding="utf-8")); me = cfg["name"]; start = time.time(); random.seed(7); torch.manual_seed(7)
+    tok = AutoTokenizer.from_pretrained(a.model)
+    data = pages(open(a.data, encoding="utf-8").read(), me); limit = 1024
+    talks = [p for p in data if not p[2]]; life = [p for p in data if p[2]]; random.shuffle(talks)
+    n = 0 if len(talks) < 12 else max(2, round(len(talks) * 0.08)); held, talks = talks[:n], talks[n:]
+    long_ = sum(len(tok(p[0])["input_ids"]) > limit for p in talks)
+    train = [encode(tok, p, limit) for p in talks + life]; test = [encode(tok, p, limit) for p in held]
+    print(f"محادثات للتدريب {len(talks)}، للامتحان {len(held)}، صفحات عن حياتها {len(life)}، أطول من اللازم {long_}", flush=True)
+    cuda = torch.cuda.is_available(); dev = "cuda:0" if cuda else "cpu"
+    model = AutoModelForCausalLM.from_pretrained(a.model, dtype=torch.bfloat16, device_map={"": dev}, low_cpu_mem_usage=True)
+    print(type(model).__name__, dev, f"{sum(p.numel() for p in model.parameters()) / 1e9:.2f}B", flush=True)
+    names = [k for k, m in model.named_modules() if isinstance(m, torch.nn.Linear) and re.search(r"\.layers\.\d+\.(self_attn\.[qkvo]_proj|mlp\.(gate|up|down)_proj)$", k) and not re.search(r"vision|audio", k)]
+    assert names, "ما لقيت طبقات العقل"
+    def talk(m, history):
+        ids = torch.tensor([[tok.bos_token_id] + tok(history + me + ":", add_special_tokens=False)["input_ids"]], device=dev)
+        with torch.no_grad(): g = m.generate(ids, attention_mask=torch.ones_like(ids), max_new_tokens=48, do_sample=True, temperature=0.7, top_p=0.9, top_k=40, pad_token_id=tok.pad_token_id or 0)
+        t = tok.decode(g[0, ids.shape[1]:], skip_special_tokens=True); parts = []
+        for k, l in enumerate(t.split("\n")):
+            l = l.strip()
+            if k and l.startswith(me + ":"): l = l[len(me) + 1:].strip()
+            elif k: break
+            if l: parts.append(l)
+        return parts
+    def exam(m):
+        m.eval(); m.config.use_cache = True; rows = []; torch.manual_seed(11)
+        for line in cfg.get("exam", []):
+            h, seen = f"# {cfg.get('when', 'الأربعاء المسا')}.\n", []
+            for said in line if isinstance(line, list) else [line]:
+                h += f"هو: {said}\n"; r = talk(m, h); seen.append((said, r)); h += "".join(f"{me}: {x}\n" for x in r)
+            rows.append(seen)
+        return rows
+    before = exam(model)
+    for p in model.parameters(): p.requires_grad_(False)
+    model = get_peft_model(model, LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules=names, task_type="CAUSAL_LM"))
+    for p in model.parameters():
+        if p.requires_grad: p.data = p.data.float()
+    model.enable_input_require_grads(); model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False}); model.config.use_cache = False
+    weights = [p for p in model.parameters() if p.requires_grad]; opt = torch.optim.AdamW(weights, lr=0, weight_decay=0.01)
+    def loss_of(x):
+        ids, lab = (torch.tensor(v, device=dev) for v in x); at = (lab[1:] != -100).nonzero().squeeze(-1)
+        with torch.autocast(dev.split(":")[0], dtype=torch.bfloat16): o = model(input_ids=ids[None], attention_mask=torch.ones_like(ids)[None], logits_to_keep=at).logits[0]
+        return torch.nn.functional.cross_entropy(o.float(), lab[1:][at], reduction="sum"), len(at)
+    def check():
+        if not test: return None
+        model.eval(); s = n_ = 0
+        with torch.no_grad():
+            for x in test: l, k = loss_of(x); s += l.item(); n_ += k
+        return s / n_
+    group = 4 if len(train) > 30 else 2; epochs = int(cfg.get("epochs", 0)) or (6 if len(train) < 150 else 5 if len(train) < 400 else 4); steps = math.ceil(len(train) / group) * epochs; lr = float(cfg.get("lr", 2e-4))
+    best, keep, bad, log, step = check(), None, 0, [], 0; log.append((0, None, best)); print("قبل التدريب:", best, flush=True); stop = False
+    for ep in range(epochs):
+        order = list(range(len(train))); random.shuffle(order); model.train(); seen = tot = 0
+        for i in range(0, len(order), group):
+            part = [train[j] for j in order[i:i + group]]; k = sum(sum(v != -100 for v in x[1][1:]) for x in part) or 1
+            for x in part: l, m_ = loss_of(x); (l / k).backward(); tot += l.item(); seen += m_
+            step += 1; now = lr * min(1, step / max(1, steps * 0.06)) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(1, step / steps))))
+            for g in opt.param_groups: g["lr"] = now
+            torch.nn.utils.clip_grad_norm_(weights, 1.0); opt.step(); opt.zero_grad(set_to_none=True)
+            if (time.time() - start) / 60 > a.minutes: stop = True; break
+        e = check(); log.append((ep + 1, tot / max(1, seen), e)); print(f"دورة {ep + 1}/{epochs}: تعلّم {tot / max(1, seen):.3f}، امتحان {e if e is None else round(e, 3)}، دقايق {(time.time() - start) / 60:.0f}", flush=True)
+        if not math.isfinite(tot): sys.exit("التدريب خرب: أرقام غير صحيحة. ما في عقل جديد.")
+        if e is None or best is None or e < best - 0.002: best, bad, keep = e, 0, {k: v.detach().cpu().clone() for k, v in get_peft_model_state_dict(model).items()}
+        else: bad += 1
+        if stop or bad >= 2: break
+    if keep is None: sys.exit("ما تحسّن العقل بهالكتب. ما في عقل جديد، واللي عندك بيضل.")
+    set_peft_model_state_dict(model, keep); model.gradient_checkpointing_disable(); after = exam(model)
+    model = model.merge_and_unload(); model.save_pretrained(a.out, safe_serialization=True, max_shard_size="4GB"); tok.save_pretrained(a.out)
+    with open(a.report, "w", encoding="utf-8") as f:
+        f.write(f"عقل رقم {cfg.get('number', '?')}\nمحادثات التدريب: {len(talks)} | امتحان: {len(held)} | صفحات حياتها: {len(life)}\nوقت التدريب: {(time.time() - start) / 60:.0f} دقيقة على {torch.cuda.get_device_name(0) if cuda else 'معالج عادي'}\n")
+        if long_: f.write(f"انتبه: {long_} محادثة طويلة جدًا، وانقصّ آخرها.\n")
+        f.write("\nالدورة | خطأ التعلّم | خطأ الامتحان (أقل = أحسن)\n" + "".join(f"{e} | {'-' if t is None else f'{t:.3f}'} | {'-' if v is None else f'{v:.3f}'}\n" for e, t, v in log))
+        f.write("\nنفس الأسئلة، قبل وبعد:\n")
+        for x, y in zip(before, after):
+            for (q, r0), (_, r1) in zip(x, y): f.write(f"\nهو: {q}\n  قبل: {' / '.join(r0) or '(ولا إشي)'}\n  بعد: {' / '.join(r1) or '(ولا إشي)'}\n")
+    print(open(a.report, encoding="utf-8").read())
+
+if __name__ == "__main__": main()

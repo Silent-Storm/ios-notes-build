@@ -54,6 +54,7 @@ struct room_engine {
     std::vector<turn>   behind;             // the last turns of `history` that were not read yet
     std::vector<turn>   given;              // sample exchanges from an update file
     int32_t             pos = 0, side_pos = 0;
+    std::vector<llama_token> paged;         // what stands in the conversation when it is written as one page
     std::vector<llama_token> side;          // what the last side thought began with; the next one of the same kind does not read it again
     int32_t             mark = -1;          // where the last exchange begins, so it can be taken back
     int32_t             seq = 0;            // 0 the conversation, 1 a side thought that leaves it untouched
@@ -102,7 +103,7 @@ struct room_engine {
     void wipe() {
         llama_memory_clear(llama_get_memory(ctx), true);
         pos = side_pos = 0; mark = -1;
-        primed = false; behind.clear(); side.clear();
+        primed = false; behind.clear(); side.clear(); paged.clear();
     }
     void forget_side() { if (side.empty()) return; side.clear(); if (!llama_memory_seq_rm(llama_get_memory(ctx), 1, -1, -1)) wipe(); }
     room_status tell(int fed, const char * grammar, float temperature, int32_t max_tokens, room_piece_cb cb, void * user);
@@ -378,6 +379,58 @@ room_status room_ask(room_engine * e, const char * system, const char * prompt, 
     return e->tell(r, grammar, temperature, max_tokens, cb, user);
 }
 
+room_status room_page(room_engine * e, const char * text, bool special, const char * stops, float temperature, int32_t max_tokens,
+                        room_piece_cb cb, void * user, room_stats * out) {
+    room_stats st{};
+    if (!e || !text) return ROOM_ERROR;
+    std::lock_guard<std::mutex> l(e->mu);
+    e->cancel = false; e->enough = false;
+    const auto t0 = clk::now(); const int n_ctx = (int) llama_n_ctx(e->ctx); st.context_size = n_ctx;
+    auto done = [&](room_status s) { st.context_used = e->pos; if (out) *out = st; return s; };
+    std::vector<llama_token> in;
+    if (llama_vocab_get_add_bos(e->vocab)) in.push_back(llama_vocab_bos(e->vocab));
+    e->tok(in, text, special);
+    if ((int) in.size() + max_tokens + 8 > n_ctx) return done(ROOM_TOO_LONG);
+    if (e->primed || (e->paged.empty() && e->pos)) e->wipe();
+    if ((int) (in.size() + e->side.size()) + max_tokens + 8 > n_ctx) e->forget_side();
+    size_t known = 0; while (known < e->paged.size() && known + 1 < in.size() && e->paged[known] == in[known]) ++known;
+    if (known < (size_t) e->pos && !llama_memory_seq_rm(llama_get_memory(e->ctx), 0, (llama_pos) known, -1)) { e->wipe(); known = 0; }
+    e->pos = (int32_t) known; e->paged.assign(in.begin(), in.begin() + (long) known);
+    st.prompt_tokens = (int) (in.size() - known);
+    int r = e->feed(std::vector<llama_token>(in.begin() + (long) known, in.end()));
+    if (r != 0) { e->wipe(); return done(r == 1 ? ROOM_CANCELLED : ROOM_ERROR); }
+    e->paged = in;
+    if (max_tokens < 1) return done(ROOM_OK); // only read in advance
+    std::vector<std::string> ends; { std::string s = stops ? stops : "", cur; for (char c : s + "\x1f") if (c == '\x1f') { if (!cur.empty()) ends.push_back(cur); cur.clear(); } else cur += c; }
+    llama_sampler * chain = make_chain(e, temperature);
+    std::string pending, all; size_t sent = 0; room_status status = ROOM_TRUNCATED; clk::time_point t1 = t0;
+    auto send = [&](bool last) { // a piece that could still become a stop is held back
+        size_t cut = all.size(); bool stop = false;
+        for (auto & x : ends) if (const size_t at = all.find(x); at != std::string::npos && at < cut) { cut = at; stop = true; }
+        size_t safe = cut;
+        if (!stop && !last) for (auto & x : ends) for (size_t k = std::min(x.size() - 1, all.size()); k > 0; --k) if (all.compare(all.size() - k, k, x, 0, k) == 0) { safe = std::min(safe, all.size() - k); break; }
+        if (safe > sent) { if (cb) cb(all.substr(sent, safe - sent).c_str(), user); sent = safe; }
+        return stop;
+    };
+    while (st.reply_tokens < max_tokens) {
+        if (e->cancel.load()) { status = ROOM_CANCELLED; break; }
+        if (e->enough.load()) { status = ROOM_OK; break; }
+        llama_token t = llama_sampler_sample(chain, e->ctx, -1);
+        if (st.reply_tokens == 0) { st.first_token_ms = ms_since(t0); t1 = clk::now(); }
+        if (llama_vocab_is_eog(e->vocab, t)) { status = ROOM_OK; break; }
+        ++st.reply_tokens; char buf[256];
+        const int n = llama_token_to_piece(e->vocab, t, buf, sizeof buf, 0, false);
+        if (n > 0) { pending.append(buf, n); all += take_utf8(pending); if (send(false)) { status = ROOM_OK; break; } }
+        if ((r = e->feed({t})) != 0) { status = r == 1 ? ROOM_CANCELLED : ROOM_ERROR; break; }
+        e->paged.push_back(t);
+    }
+    if (status != ROOM_ERROR) send(true);
+    if (st.reply_tokens > 1) st.tokens_per_second = st.reply_tokens * 1000.0 / std::max(1.0, ms_since(t1));
+    llama_sampler_free(chain);
+    if (r != 0) e->wipe();
+    return done(status);
+}
+
 room_status room_look(room_engine * e, const char * eyes_path, const uint8_t * rgb, int32_t width, int32_t height,
                         const char * prompt, const char * grammar, int32_t max_tokens, room_piece_cb cb, void * user) {
 #ifndef ROOM_EYES
@@ -438,6 +491,7 @@ room_status room_reply(room_engine * e, const char * text, room_piece_cb cb, voi
 
 // Reads his message, and whatever before it was not read yet. `begins` is where this exchange starts.
 static room_status read_message(room_engine * e, const char * text, int room, room_stats & st, int32_t & begins) {
+    if (!e->paged.empty()) e->wipe();
     std::vector<llama_token> prompt;
     if (!e->primed) {
         e->put_system(prompt);

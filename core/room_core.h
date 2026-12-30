@@ -70,6 +70,10 @@ room_status   room_ask(room_engine * e, const char * system_prompt, const char *
 // for this one look and given back at once, so they never fill the memory while she talks.
 room_status   room_look(room_engine * e, const char * eyes_path, const uint8_t * rgb, int32_t width, int32_t height,
                           const char * prompt, const char * grammar, int32_t max_tokens, room_piece_cb cb, void * user);
+// Goes on writing a page: what comes after `text`, until one of the stops (separated by \x1f), the end mark or max_tokens.
+// special: the page holds turn marks of the brain. What was read before and still stands at the beginning is not read again.
+room_status   room_page(room_engine * e, const char * text, bool special, const char * stops, float temperature, int32_t max_tokens,
+                          room_piece_cb cb, void * user, room_stats * stats);
 int32_t        room_describe(room_engine * e, char * buf, int32_t len);
 
 #ifdef __cplusplus

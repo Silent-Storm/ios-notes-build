@@ -1,0 +1,39 @@
+name: train
+on: { workflow_dispatch: { inputs: { what: { default: "both" } } } }
+permissions: { contents: read }
+jobs:
+  old:
+    if: inputs.what != 'own'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps: &tool
+      - uses: actions/checkout@v4
+      - { id: c, uses: actions/cache@v4, with: { path: llb, key: llama-linux-b13721-avx2 } }
+      - run: |
+          sudo apt-get install -qq libsqlite3-dev >/dev/null
+          git clone -q --depth 1 -b b13721 https://github.com/ggml-org/llama.cpp llama
+          ls llb | head; g++ -O2 -std=c++17 -Icore -Illama/include -Illama/ggml/include tools/page_exam.cpp core/room_core.cpp core/room_mind.cpp $(find llb -name 'libllama.a') $(find llb -name 'libggml.a') $(find llb -name 'libggml-cpu.a') $(find llb -name 'libggml-base.a') -lsqlite3 -lpthread -fopenmp -ldl -o page_exam
+      - run: |
+          curl -fsSL --retry 3 -o brain.gguf https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf
+          ./page_exam brain.gguf نور old
+  own:
+    if: inputs.what != 'old'
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - { id: c, uses: actions/cache@v4, with: { path: llb, key: llama-linux-b13721-avx2 } }
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost; df -h / | tail -1; free -g
+          sudo apt-get install -qq libsqlite3-dev >/dev/null
+          pip install -q torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu 2>&1 | tail -2; pip install -q $(cat train/versions.txt) 2>&1 | tail -2
+          sed 's/^هي:/نور:/' tools/book.txt > data.txt
+          echo '{"name":"نور","number":1,"epochs":5,"exam":["السلام عليكم","كيفك",["تعبان","من الشغل"],"وينك","شو بتعملي"]}' > config.json
+          python3 -c "from huggingface_hub import snapshot_download as d; d('unsloth/gemma-4-E2B', local_dir='raw', allow_patterns=['*.json','*.safetensors','*.jinja','tokenizer*'])"; ls -l raw
+      - run: /usr/bin/time -v python3 train/train.py --data data.txt --config config.json --model raw --out merged --report report.txt 2>&1 | grep -vE 'page faults|Average|Swaps|Socket|Signals|Page size' ; test -s report.txt; ls -l merged; rm -rf raw
+      - run: ./train/finish.sh merged 1 brain.gguf work
+      - run: |
+          git clone -q --depth 1 -b b13721 https://github.com/ggml-org/llama.cpp llama
+          g++ -O2 -std=c++17 -Icore -Illama/include -Illama/ggml/include tools/page_exam.cpp core/room_core.cpp core/room_mind.cpp $(find llb -name 'libllama.a') $(find llb -name 'libggml.a') $(find llb -name 'libggml-cpu.a') $(find llb -name 'libggml-base.a') -lsqlite3 -lpthread -fopenmp -ldl -o page_exam
+          grep -aob 'hers.brain' brain.gguf | head -2
+          ./page_exam brain.gguf نور own

@@ -2,6 +2,7 @@
 #include "room_words.h"
 #include "room_loans.h"
 #include "third_party/json.hpp"
+#include "limits/limits.h"
 #include <sqlite3.h>
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -680,7 +682,8 @@ struct room_mind {
     }
     // Reads who may be writing. Returns true when this message is somebody else's.
     bool watch(const string & text) {
-        const int s_ = says_other(text), was = guard();
+        const int s_ = says_other(text) == 1 ? 0 : says_other(text), was = guard(); // only a child makes a difference
+        if (was == 2 && s_ < 0) return true; // words do not open it again, his face does
         if (s_ > 0) { if (was != s_) { set("guard", {{"kind", was == 2 ? 2 : s_}, {"at", now}, {"from", run("SELECT coalesce(max(id),0)+1 i FROM message")[0]["i"]}}); new_page(); } return true; }
         if (s_ < 0) { if (was) guard_clear(); run("DELETE FROM setting WHERE key='doubt'"); set("sure", now); return false; }
         if (was) return true;
@@ -1820,6 +1823,7 @@ struct room_mind {
         return out;
     }
 
+#include "room_page.h"
     // ---------- conversation ----------
     long long last_from(bool mine) {
         auto r = run("SELECT max(at) a FROM message WHERE mine=? AND at<=?", {mine, now});
@@ -2230,13 +2234,13 @@ struct room_mind {
     }
     // ---------- her own words for what is planned ----------
     json own_task() {
-        for (auto & r : run("SELECT id, at, extra FROM message WHERE kind='later' AND extra IS NOT NULL AND at>? ORDER BY at", {now + 5})) {
+        for (auto & r : run("SELECT id, at, text, extra FROM message WHERE kind='later' AND extra IS NOT NULL AND at>? ORDER BY at", {now + 5})) {
             const json x = json::parse(r["extra"].get<string>()); if (!x.contains("say") || x.value("worded", false) || x.value("tries", 0) >= 3) continue;
-            return {{"none", false}, {"id", r["id"]}, {"table", "message"}, {"system", system_prompt("", r["at"])}, {"prompt", own_prompt(x["say"], x.value("status", false))}};
+            return {{"none", false}, {"id", r["id"]}, {"table", "message"}, {"system", system_prompt("", r["at"])}, {"hint", x.value("must", false) ? "بدها تذكره: " + x.value("fact", r["text"].is_null() ? string("") : r["text"].get<string>()) : string("")}, {"at", r["at"]}, {"prompt", own_prompt(x["say"], x.value("status", false))}};
         }
         for (auto & r : run("SELECT id, at, extra FROM status WHERE mine=0 AND text='' AND kind='text' AND extra IS NOT NULL AND gone>? ORDER BY at", {now})) {
             const json x = json::parse(r["extra"].get<string>()); if (!x.contains("say") || x.value("tries", 0) >= 3) continue;
-            return {{"none", false}, {"id", r["id"]}, {"table", "status"}, {"system", system_prompt("", r["at"])}, {"prompt", own_prompt(x["say"], true)}};
+            return {{"none", false}, {"id", r["id"]}, {"table", "status"}, {"system", system_prompt("", r["at"])}, {"hint", "بتنزّل حالة"}, {"at", r["at"]}, {"prompt", own_prompt(x["say"], true)}};
         }
         return {{"none", true}};
     }
@@ -2853,6 +2857,11 @@ struct room_mind {
         }
         if (cmd == "curious") return curious();
         if (cmd == "curious_done") return curious_done(q.at("query"), q.value("found", json::object()));
+        if (cmd == "page") return raw_page(q);
+        if (cmd == "page_done") return raw_done(q);
+        if (cmd == "limits") { if (q.contains("words")) set("limits", q["words"]); return {{"words", setting("limits", json::object())}, {"fixed", LIMITS_TEXT}, {"held", setting("held", json::array())}}; }
+        if (cmd == "passes") return {{"passes", !barred(q.at("text"))}};
+        if (cmd == "profile") { for (auto k : {"his", "hers"}) if (q.contains(k)) set((string("profile_") + k).c_str(), q[k]); return {{"his", setting("profile_his", json::object())}, {"hers", setting("profile_hers", json::object())}}; }
         if (cmd == "guard") { if (q.contains("clear")) { guard_clear(); run("DELETE FROM setting WHERE key='doubt'"); set("sure", now); } return {{"guard", guard()}}; }
         if (cmd == "phone_line") { // small words of a call, for what is happening at this moment
             static const std::map<string, string> what = {{"again", "هو حكى إشي بالمكالمة وما سمعتيه منيح. اطلبي منه يعيدها."}, {"back", "انقطعت المكالمة شوي ورجع هسا. رحّبي فيه بكلمة وخليه يكمّل."}, {"quiet", "إنتو بمكالمة وهو ساكت من فترة. كسّري السكوت بإشي خفيف منك، أو اسأليه وين سرح."}, {"quiet2", "إنتو بمكالمة ولسا ساكت. احكيله إنك هون ومبسوطة حتى وإنتو ساكتين."}};
