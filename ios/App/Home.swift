@@ -118,7 +118,7 @@ final class Home: ObservableObject {
                 if new.contains(where: { ["profile", "face", "words", "album"].contains($0.kind) }) { w.append("تغييرات صغيرة") }
                 waiting = w
                 await tell()
-                if !wishes.isEmpty { wait() }
+                if !(wishes.isEmpty && took.isEmpty) { wait() }
             } catch { far = true }
         }
     }
@@ -139,7 +139,7 @@ final class Home: ObservableObject {
                 guard free > need + 700_000_000 else { throw MindError(errorDescription: "المساحة ما بتكفي. لازم يكون فاضي \(Device.gigabytes(UInt64(need + 700_000_000))).") }
                 for x in new { try Task.checkCancellation(); try await bring(x) }
                 UserDefaults.standard.set(n.release, forKey: "home.release"); last = Date().timeIntervalSince1970; UserDefaults.standard.set(last, forKey: "home.last"); waiting = []
-                doing = "بخبّر الكمبيوتر…"; await tell(); if !wishes.isEmpty { wait() }
+                doing = "بخبّر الكمبيوتر…"; await tell(); if !(wishes.isEmpty && took.isEmpty) { wait() }
             } catch is CancellationError { problem = "وقفت. بتكمّل من مكانها لما تكبس «حدّث» كمان مرة." } catch { problem = error.localizedDescription }
         }
     }
@@ -210,7 +210,7 @@ final class Home: ObservableObject {
     private func wait() {
         guard waitingFor == nil, paired else { return }
         waitingFor = Task { defer { waitingFor = nil }
-            while !Task.isCancelled, !wishes.isEmpty { if doing == nil, UIApplication.shared.applicationState == .active { await tell() }; if wishes.isEmpty && took.isEmpty { break }; do { try await Task.sleep(for: .seconds(20)) } catch { return } } }
+            while !Task.isCancelled, !(wishes.isEmpty && took.isEmpty) { if doing == nil, UIApplication.shared.applicationState == .active { await tell() }; if wishes.isEmpty && took.isEmpty { break }; do { try await Task.sleep(for: .seconds(20)) } catch { return } } }
     }
     private struct Ready: Decodable { struct One: Decodable { let id, sha, about: String; let size: Int64 }; let ready: [One]?; let gone: [String]? }
     private func bringWishes(_ r: Ready) async {
@@ -229,6 +229,7 @@ final class Home: ObservableObject {
             guard let back = try? await ask("/say", body: d, quick: true) else { return }
             took = took.filter { !sent.contains($0) }
             if let r = try? JSONDecoder().decode(Ready.self, from: back) { await bringWishes(r) }
+            if !took.isEmpty { await tell() } // the picture is in the chat: the computer hears it at once
         }
     }
 
