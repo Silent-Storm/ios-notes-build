@@ -96,7 +96,7 @@ func (a *Prompt) system() string {
 	} else {
 		s += "It is a picture of a place or of clothes only, with nobody in it. Keys: what = the thing itself. details = colors, materials, furniture, pattern. light = time of day, light. extra = anything else.\n"
 	}
-	s += "Words he may use: كنزة sweater, بلوزة blouse, تنورة skirt, بنطلون trousers, كندرة shoes, بوط boots, لفحة scarf, شال shawl, جاكيت jacket, بيجاما pyjamas, هودي hoodie, طقم outfit, تخت bed, كنباية sofa, برداية curtain, سجادة rug, خزانة wardrobe, مراية mirror, شباك window, بلكونة balcony, سطح rooftop, حارة neighborhood street, كاسة شاي glass of tea, فنجان قهوة small coffee cup, ختيار old man, شتا rain, غيم clouds, المغرب sunset, العصر late afternoon, الصبح morning, عتمة dark, ضو light, بتضحك laughing, مبسوطة happy, زعلانة sad, سرحانة lost in thought, نعسانة sleepy, مستحية shy, قاعدة sitting, واقفة standing, متكية leaning, ماسكة holding, شعرها مربوط hair tied up, شعرها مفتوح hair down, من قريب close-up, من بعيد from a distance, زهري pink, كحلي navy blue, موف purple, سكني grey, بيج beige."
+	s += "The English in brackets after a word is its exact meaning: use it. Keep all he says about how she stands, sits, leans and what she holds."
 	return s
 }
 
@@ -134,7 +134,7 @@ func (a *Prompt) understand() error {
 	var o struct {
 		Choices []struct{ Message struct{ Content string } }
 	}
-	body := M{"messages": []M{{"role": "system", "content": a.system()}, {"role": "user", "content": a.Text + a.roles()}}, "temperature": 0.1, "max_tokens": 700, "chat_template_kwargs": M{"enable_thinking": false},
+	body := M{"messages": []M{{"role": "system", "content": a.system()}, {"role": "user", "content": glossed(a.Text) + a.roles()}}, "temperature": 0.1, "max_tokens": 700, "chat_template_kwargs": M{"enable_thinking": false},
 		"response_format": M{"type": "json_schema", "json_schema": M{"name": "scene", "schema": M{"type": "object", "properties": props, "required": need, "additionalProperties": false}}}}
 	if err := quietPost(mouthAt+"/v1/chat/completions", body, &o); err != nil || len(o.Choices) == 0 {
 		return say("ما قدر يقرأ الطلب. جرّب كمان مرة.")
@@ -149,6 +149,12 @@ func (a *Prompt) understand() error {
 		g.Key, g.En, g.Ar = k, tidyPart(g.En), tidyPart(g.Ar)
 		if g.En != "" {
 			a.Got = append(a.Got, g)
+		}
+	}
+	a.settle()
+	for i := range a.Got {
+		if a.Got[i].Key == "place" {
+			a.Got[i].En = placed(a.Got[i].En)
 		}
 	}
 	return nil
