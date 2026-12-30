@@ -24,7 +24,7 @@ int main(int n, char ** v) {
             for (int turn = 0; turn < 2 && about.empty(); ++turn) { auto p = call(m, {{"do", "look"}, {"turn", turn}}); string s, stops; for (auto & q : p["stops"]) stops += q.get<string>() + "\x1f"; const auto st = room_look(e, v[1], px.data(), w, h, p["text"].get<string>().c_str(), stops.c_str(), p["limit"], [](const char * t, void * u) { *(string *) u += t; }, &s); if (st != ROOM_OK && st != ROOM_TRUNCATED) { printf("look %d\n", (int) st); ++bad; } about = call(m, {{"do", "look_done"}, {"turn", turn}, {"id", id}, {"output", s}})["about"]; }
             if (about.empty()) ++bad; printf("هو: [%s] (%.0fs) %s\n", a.substr(0, x).c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), about.c_str()); reply();
         }
-        room_close(e);
+        room_close(e); if (!own) call(m, {{"do", "fresh_page"}});
     }
     printf("RESULT %d bad\n", bad); return bad;
 }
