@@ -1,0 +1,58 @@
+name: pack
+on: { workflow_dispatch: { inputs: { try: { default: "yes" } } } }
+permissions: { contents: write }
+jobs:
+  tools:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", cache: false }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p z tools/talk tools/paint
+          gh release download b13721 -R ggml-org/llama.cpp -p '*bin-win-cpu-x64.zip' -D z
+          T=$(gh release list -R leejet/stable-diffusion.cpp -L 1 --json tagName --jq '.[0].tagName'); echo "PAINTER $T"; gh release view $T -R leejet/stable-diffusion.cpp --json assets --jq '.assets[].name'
+          gh release download $T -R leejet/stable-diffusion.cpp -p '*win-avx2-x64.zip' -D z || gh release download $T -R leejet/stable-diffusion.cpp -p '*win*x64.zip' -D z; ls -l z
+          for f in z/*llama*.zip; do unzip -qo "$f" -d t1; done; for f in z/*; do case "$f" in *llama*) ;; *) unzip -qo "$f" -d t2;; esac; done
+          find t1 t2 -type f | head -80
+          D=$(dirname "$(find t1 -name llama-server.exe | head -1)"); cp "$D"/llama-server.exe "$D"/*.dll tools/talk/; cp $(find t1 -iname 'LICENSE*' | head -1) tools/talk/ || true
+          D=$(dirname "$(find t2 -name 'sd-cli.exe' | head -1)"); cp "$D"/sd-cli.exe "$D"/*.dll tools/paint/ 2>/dev/null || cp "$D"/sd-cli.exe tools/paint/; cp $(find t2 -iname '*LICENSE*' | head -1) tools/paint/ || true
+          for d in talk paint; do for l in vcruntime140 vcruntime140_1 msvcp140 vcomp140; do cp -n /c/Windows/System32/$l.dll tools/$d/ || true; done; done; ls -l tools/*
+          7z a -bso0 tools.zip ./tools/*; gh release create tools-${{ github.run_number }} tools.zip -R "$GITHUB_REPOSITORY" -t "tools ${{ github.run_number }}" -n "open source tools"
+      - if: inputs.try == 'yes'
+        run: |
+          cd home && go vet . && go build -ldflags "-H windowsgui -s -w" -o ../out/home.exe . && cd ..
+          mkdir -p "out/أدوات" "h/الملفات الكبيرة"; cp -r tools/* "out/أدوات/"
+          g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2"; }
+          g brain.gguf unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf & g "h/الملفات الكبيرة/draw.gguf" unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g "h/الملفات الكبيرة/read.gguf" unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g "h/الملفات الكبيرة/vae.safetensors" Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait
+          python - <<'P'
+          import http.server, threading, subprocess, os, json, time, urllib.request
+          class K(http.server.BaseHTTPRequestHandler):
+              def log_message(s,*a): pass
+              def do_POST(s): s.rfile.read(int(s.headers['Content-Length'])); K.auth=s.headers['Authorization']; s.send_response(200); s.send_header('Content-Length','2'); s.end_headers(); s.wfile.write(b'{}')
+          threading.Thread(target=http.server.HTTPServer(('127.0.0.1',47555),K).serve_forever,daemon=True).start()
+          r=os.path.abspath('h'); p=subprocess.Popen([os.path.abspath('out/home.exe')],env={**os.environ,'HOME_ROOT':r,'HOME_TOKEN':'tk','HOME_BRAIN':os.path.abspath('brain.gguf'),'HOME_KAGGLE':'http://127.0.0.1:47555/'}); time.sleep(4)
+          def do(a,**q):
+              x=urllib.request.Request(f'http://127.0.0.1:47110/do/{a}?k=tk',data=json.dumps(q).encode(),headers={'X-Home':'1'}); return json.load(urllib.request.urlopen(x,timeout=1500))
+          bad=[]
+          def ok(c,t): print('OK ' if c else 'BAD',t,flush=True); c or bad.append(t)
+          print(do('kaggle',user='u',key='k'*32)); s=open(os.path.join(r,'ملفات البرنامج','state.json'),encoding='utf-8').read(); ok('k'*32 not in s and K.auth.startswith('Basic'),'the key is locked by Windows')
+          b=do('book_new',name='أول',text='هو: مرحبا\nهي: هلا\n'); ok(not do('book_ready',id=b['id'],ready=True).get('error'),'book')
+          t=time.time(); x=do('say',talk=[{'text':'السلام عليكم'}]); print(x,round(time.time()-t)); ok(bool(x.get('parts')),'talks on Windows')
+          t=time.time(); x=do('say',talk=[{'text':'السلام عليكم'},{'she':True,'text':'اهلين'},{'text':'كيفك'}]); print(x,round(time.time()-t))
+          print(do('paint',card='s1',count=1)); t=time.time()
+          while time.time()-t<1500:
+              time.sleep(8); a=do('all')
+              if a['pics'] or a['paint'].get('error'): break
+          print(a['paint'],a['pics']); ok(bool(a['pics']),'paints on Windows')
+          if not a['pics']: print(open(os.path.join(r,'ملفات البرنامج','paint-log.txt'),encoding='utf-8',errors='replace').read()[-3000:])
+          do('quit'); time.sleep(3); ok(p.poll() is not None,'quits'); ok('llama-server' not in subprocess.run('tasklist',capture_output=True,text=True).stdout,'leaves nothing behind')
+          import glob,shutil; [shutil.copy(f,'pic.png') for f in glob.glob(os.path.join(r,'الصور','*.png'))[:1]]
+          raise SystemExit(bool(bad))
+          P
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: pic, path: pic.png, if-no-files-found: ignore }
