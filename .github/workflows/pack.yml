@@ -27,7 +27,7 @@ jobs:
           cd home && go vet . && go build -ldflags "-H windowsgui -s -w" -o ../out/home.exe . && cd ..
           mkdir -p "out/أدوات" "h/الملفات الكبيرة"; cp -r kit/* "out/أدوات/"
           g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2"; }
-          g brain.gguf unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf & g "h/الملفات الكبيرة/draw.gguf" unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g "h/الملفات الكبيرة/read.gguf" unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g "h/الملفات الكبيرة/vae.safetensors" Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait
+          g brain.gguf unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf & g draw.gguf unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g read.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait; mv draw.gguf read.gguf vae.safetensors "h/الملفات الكبيرة/"; export PYTHONUTF8=1
           python - <<'P'
           import http.server, threading, subprocess, os, json, time, urllib.request
           class K(http.server.BaseHTTPRequestHandler):
