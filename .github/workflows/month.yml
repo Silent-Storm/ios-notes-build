@@ -12,7 +12,7 @@ jobs:
       - shell: bash
         run: |
           cd home && go build -ldflags "-H windowsgui" -o ../home.exe . && cd ..
-          mkdir -p "h/أدوات" "h/الملفات الكبيرة"; curl -fsSL --retry 3 -o l.zip https://github.com/ggml-org/llama.cpp/releases/download/b13721/llama-b13721-bin-win-cpu-x64.zip; unzip -q l.zip -d "h/أدوات/llama"
+          mkdir -p "h/أدوات" "h/الملفات الكبيرة"; curl -fsSL --retry 3 -o l.zip https://github.com/ggml-org/llama.cpp/releases/download/b13721/llama-b13721-bin-win-cpu-x64.zip; 7z x -bso0 -y l.zip -o"h/أدوات/llama"
           curl -fsSL --retry 3 -o "h/الملفات الكبيرة/read.gguf" https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf
           pip install -q cryptography; export PYTHONIOENCODING=utf-8 PYTHONUTF8=1 HOME_ROOT="$PWD/h" HOME_TOKEN=tk; ./home.exe & sleep 5
           python - <<'P'
