@@ -30,7 +30,8 @@ jobs:
           sed 's/^هي:/نور:/' tools/book.txt > data.txt
           echo '{"name":"نور","number":1,"epochs":5,"exam":["السلام عليكم","كيفك",["تعبان","من الشغل"],"وينك","شو بتعملي"]}' > config.json
           python3 -c "from huggingface_hub import snapshot_download as d; d('unsloth/gemma-4-E2B', local_dir='raw', allow_patterns=['*.json','*.safetensors','*.jinja','tokenizer*'])"; ls -l raw
-      - run: /usr/bin/time -v python3 train/train.py --data data.txt --config config.json --model raw --out merged --report report.txt 2>&1 | grep -vE 'page faults|Average|Swaps|Socket|Signals|Page size' ; test -s report.txt; ls -l merged; rm -rf raw
+      - run: |
+          (while true; do date +%T; free -m | sed -n '2,3p'; sleep 30; done) & timeout 1800 /usr/bin/time -v python3 train/train.py --data data.txt --config config.json --model raw --out merged --report report.txt 2>&1 | grep --line-buffered -vE 'page faults|Average|Swaps|Socket|Signals|Page size' ; test -s report.txt; ls -l merged; rm -rf raw
       - { uses: actions/upload-artifact@v4, with: { name: report, path: report.txt } }
       - run: |
           (while true; do free -m | sed -n '2,3p' | tr '\n' ' '; df -h / | tail -1; sleep 20; done) & ./train/finish.sh merged 1 brain.gguf work
