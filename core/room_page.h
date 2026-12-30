@@ -118,6 +118,8 @@
     // The older brain wraps what it says: stars, quotes, a line that only tells what it is doing.
     static string tidy_old(string t) {
         for (auto x : {"**", "\"", "«", "»", "“", "”"}) t = replaced(t, x, ""); t = trim(t);
+        for (size_t a; (a = t.find('[')) != string::npos;) { const size_t z = t.find(']', a); if (z == string::npos) break; t.erase(a, z - a + 1); } t = trim(t); // a place it left open for a link
+        if (words(t).empty() && t.find('-') != string::npos) return "";
         if (!t.empty() && t[0] == '(' && t.back() == ')' && t.find(':') == string::npos) return "";
         return t;
     }
