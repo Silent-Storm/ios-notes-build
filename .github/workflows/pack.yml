@@ -12,20 +12,20 @@ jobs:
         with: { go-version: "1.27", cache: false }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          mkdir -p z tools/talk tools/paint
+          mkdir -p z kit/talk kit/paint
           gh release download b13721 -R ggml-org/llama.cpp -p '*bin-win-cpu-x64.zip' -D z
           T=$(gh release list -R leejet/stable-diffusion.cpp -L 1 --json tagName --jq '.[0].tagName'); echo "PAINTER $T"; gh release view $T -R leejet/stable-diffusion.cpp --json assets --jq '.assets[].name'
           gh release download $T -R leejet/stable-diffusion.cpp -p '*win-cpu-x64.zip' -D z; ls -l z
           for f in z/*llama*.zip; do 7z x -bso0 -y "$f" -ot1; done; for f in z/*; do case "$f" in *llama*) ;; *) 7z x -bso0 -y "$f" -ot2;; esac; done
           find t1 t2 -type f | head -80
-          D=$(dirname "$(find t1 -name llama-server.exe | head -1)"); cp "$D"/llama-server.exe "$D"/*.dll tools/talk/; cp $(find t1 -iname 'LICENSE*' | head -1) tools/talk/ || true
-          D=$(dirname "$(find t2 -name 'sd-cli.exe' | head -1)"); cp "$D"/sd-cli.exe "$D"/*.dll tools/paint/ 2>/dev/null || cp "$D"/sd-cli.exe tools/paint/; cp $(find t2 -iname '*LICENSE*' | head -1) tools/paint/ || true
-          for d in talk paint; do for l in vcruntime140 vcruntime140_1 msvcp140 vcomp140; do cp -n /c/Windows/System32/$l.dll tools/$d/ || true; done; done; ls -l tools/*
-          7z a -bso0 tools.zip ./tools/*; gh release create tools-${{ github.run_number }} tools.zip -R "$GITHUB_REPOSITORY" -t "tools ${{ github.run_number }}" -n "open source tools"
+          D=$(dirname "$(find t1 -name llama-server.exe | head -1)"); cp "$D"/llama-server.exe "$D"/*.dll kit/talk/; cp $(find t1 -iname 'LICENSE*' | head -1) kit/talk/ || true
+          D=$(dirname "$(find t2 -name 'sd-cli.exe' | head -1)"); cp "$D"/sd-cli.exe "$D"/*.dll kit/paint/ 2>/dev/null || cp "$D"/sd-cli.exe kit/paint/; cp $(find t2 -iname '*LICENSE*' | head -1) kit/paint/ || true
+          for d in talk paint; do for l in vcruntime140 vcruntime140_1 msvcp140 vcomp140; do cp -n /c/Windows/System32/$l.dll kit/$d/ || true; done; done; ls -l kit/*
+          7z a -bso0 tools.zip ./kit/*; gh release create tools-${{ github.run_number }} tools.zip -R "$GITHUB_REPOSITORY" -t "tools ${{ github.run_number }}" -n "open source tools"
       - if: inputs.try == 'yes'
         run: |
           cd home && go vet . && go build -ldflags "-H windowsgui -s -w" -o ../out/home.exe . && cd ..
-          mkdir -p "out/أدوات" "h/الملفات الكبيرة"; cp -r tools/* "out/أدوات/"
+          mkdir -p "out/أدوات" "h/الملفات الكبيرة"; cp -r kit/* "out/أدوات/"
           g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2"; }
           g brain.gguf unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf & g "h/الملفات الكبيرة/draw.gguf" unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g "h/الملفات الكبيرة/read.gguf" unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g "h/الملفات الكبيرة/vae.safetensors" Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait
           python - <<'P'
