@@ -10,7 +10,11 @@ out = sys.argv[1]; os.makedirs(out, exist_ok=True); tiles = []
 for a in sys.argv[2:]:
     name, q = a.split("=", 1); p = {"action": "query", "format": "json", "prop": "imageinfo", "iiprop": "url|mime", "iiurlwidth": "960"}
     p |= {"titles": q} if q.startswith("File:") else {"generator": "search", "gsrsearch": q + " filetype:bitmap", "gsrnamespace": "6", "gsrlimit": "3"}
-    r = json.loads(get("https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(p)) or "{}"); k = 0
+    k = 0
+    for w in range(4):
+        r = json.loads(get("https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(p)) or "{}")
+        if r.get("query"): break
+        print(name, str(r)[:200], file=sys.stderr); time.sleep(20)
     for x in sorted(r.get("query", {}).get("pages", {}).values(), key=lambda x: x.get("index", 0)):
         i = (x.get("imageinfo") or [{}])[0]; b = get(i.get("thumburl") or i["url"]) if i.get("mime") in ("image/jpeg", "image/png") else None
         if not b: continue

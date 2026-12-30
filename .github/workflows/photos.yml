@@ -9,6 +9,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           pip install -q pillow --break-system-packages
-          python3 tools/photos.py pics maqluba="maqluba" maqluba2="maqlooba rice eggplant" hummus="hummus plate" falafel="falafel" mansaf="mansaf" pizza="pizza margherita" coffee="arabic coffee cup" red="red car parked" street="street rain night" boxes="cardboard boxes"
+          python3 tools/photos.py pics maqluba="maqluba" maqlouba="maqlouba" hummus="hummus" falafel="falafel" pizza="margherita pizza" coffee="turkish coffee cup" car="parked blue car" boxes="cardboard boxes" note="handwritten shopping list"
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release create pics-${{ github.run_number }} pics/*.jpg -R "$GITHUB_REPOSITORY" -t "pics ${{ github.run_number }}" -n "free pictures from Wikimedia Commons, for a test"
