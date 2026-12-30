@@ -6,10 +6,10 @@ cd "$(dirname "$0")/.."; IPA=$1; KIT=$2; OUT=$3; N=$(python3 -c "import json;pri
 ./scripts/make-limits.sh
 (cd home && GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui -s -w" -o "$D/1 الكمبيوتر/بيت $N.exe" .)
 unzip -q "$KIT" -d "$D/kit" && mv "$D"/kit/kit/* "$D/1 الكمبيوتر/أدوات/" 2>/dev/null || mv "$D"/kit/* "$D/1 الكمبيوتر/أدوات/"; rm -r "$D/kit"
-python3 her/dress.py "$IPA" her/face-512.png "$D/2 الآيفون/Room-0.6.ipa"
+python3 her/dress.py "$IPA" her/face-512.png "$D/2 الآيفون/Room-0.6.1.ipa"
 cp docs/guide.html "$D/الدليل.html"; cp docs/start.txt "$D/ابدأ من هون.txt"
 git archive HEAD | tar x -C "$D/3 المصدر"
 (cd "$OUT" && python3 -c "
 import zipfile,os
-z=zipfile.ZipFile('Room-0.6.zip','w',zipfile.ZIP_DEFLATED) # python writes the Arabic names so that Windows reads them
+z=zipfile.ZipFile('Room-0.6.1.zip','w',zipfile.ZIP_DEFLATED) # python writes the Arabic names so that Windows reads them
 [z.write(os.path.join(r,x)) for r,d,f in os.walk('.') for x in f if not x.endswith('.zip')]; z.close()")

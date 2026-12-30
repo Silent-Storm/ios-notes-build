@@ -67,6 +67,7 @@
         if (media == "photo") { string a = calm(x.value("about", "")); const string name = calm(x.value("name", "")); if (!name.empty() && a.find(name) == string::npos && plain(text).find(plain(name)) == string::npos) a = name + (a.empty() ? "" : "، " + a); t = (a.empty() ? string("(صورة)") : "(صورة: " + a + ")") + (text.empty() ? "" : " " + text); }
         else if (media == "link") t = "(اغنية: " + calm(x.value("title", "")) + ")" + (text.empty() ? "" : " " + text);
         else if (media == "call") return "";
+        if (r["mine"] == 0 && x.contains("feel") && !text.empty()) t = "(" + calm(x["feel"].get<string>()) + ") " + t;
         if (r.contains("reply_to") && !r["reply_to"].is_null()) { auto w = run("SELECT mine, text, media, extra, id FROM message WHERE id=?", {r["reply_to"]}); if (!w.empty() && (guard() != 2 || w[0]["id"].get<long long>() >= page_from(false))) { // the very message he answers
             json y = w[0]; y["reply_to"] = nullptr; string said = on_page(y); for (char & c : said) if (c == '\n') c = ' '; if (!said.empty()) t = "(رد على " + string(y["mine"] == 1 ? "كلامه" : "كلامها") + ": «" + cut(said, 160) + "») " + t; } }
         if (x.contains("status")) { const json & s = x["status"]; const string w = calm(s.value("text", "")), a = calm(s.value("about", "")); t = "(رد على " + string(r["mine"] == 1 ? "حالتك" : "حالته") + (w.empty() && a.empty() ? "" : ": " + (w.empty() ? a : w)) + ") " + t; }
@@ -194,27 +195,30 @@
         return t;
     }
     // What she wrote, cut into messages. Not a word is changed. A sentence is left out only for one of the three limits.
+    // (ضحكة) or (بهدوء) before her words is how she says them. It is not shown; it stays with the message, for her page and for her voice.
+    static bool a_feeling(const string & t) { return t.find(':') == string::npos && words(t).size() && words(t).size() <= 3 && says(t, {"ضحكه", "بتضحك", "بضحك", "ضاحكه", "هدوء", "بهدوء", "هاديه", "همس", "بهمس", "بتهمس", "زعلانه", "بزعل", "زعل", "دلع", "بدلع", "معصبه", "بعصبيه", "عصبيه", "بتبكي", "ببكي", "بكي", "بكا", "خجل", "بخجل", "خجلانه", "خجوله", "حنان", "بحنان", "شوق", "بشوق", "فرح", "بفرح", "فرحانه", "مبسوطه", "تنهيده", "بتتنهد", "نعسانه", "بتعب", "تعبانه", "خايفه", "بخوف", "بحزن", "حزينه"}); }
     json raw_done(const json & q) {
-        const string me = her_name + ":"; string all = q.at("text"), line; json parts = json::array(), marks = json::array(); int dropped = 0; string why;
+        const string me = her_name + ":"; string all = q.at("text"), line; json parts = json::array(), marks = json::array(), feels = json::array(); int dropped = 0; string why;
         std::istringstream in(all); bool begun = false;
         while (std::getline(in, line)) {
             line = trim(line); if (!q.value("raw", true)) line = tidy_old(line);
             if (line.rfind(me, 0) == 0) line = trim(line.substr(me.size())); else if (line.rfind("هو:", 0) == 0 || line.rfind("#", 0) == 0) break;
             if (line.empty()) { if (begun) { if (q.value("raw", true)) break; } continue; } begun = true;
-            string words_; for (size_t i = 0; i < line.size();) { // (اغنية: ...) (صورة: ...) (صوت) are things she does
+            string words_, feel; for (size_t i = 0; i < line.size();) { // (اغنية: ...) (صورة: ...) (صوت) are things she does
                 if (line[i] == '(') { const size_t z = line.find(')', i); if (z != string::npos) {
                     const string in_ = trim(line.substr(i + 1, z - i - 1)); const size_t c = in_.find(':'); const string k = plain(c == string::npos ? in_ : in_.substr(0, c)), v = c == string::npos ? "" : trim(in_.substr(c + 1));
                     const string kind = k == "اغنيه" ? "song" : k == "صوره بروفايل" ? "face" : k == "صوره" ? "photo" : k == "صوت" ? "voice" : k == "فيديو" ? "video" : k == "بحث" ? "search" : k == "اتصال" ? "call" : "";
+                    if (kind.empty() && a_feeling(in_)) { feel += (feel.empty() ? "" : "، ") + in_; i = z + 1; continue; }
                     if (!kind.empty()) { if (guard() != 2) marks.push_back({{"kind", kind}, {"what", v}}); i = z + 1; continue; } } }
                 words_ += line[i++];
             }
-            words_ = trim(words_); if (words_.empty()) continue;
+            words_ = trim(words_); for (size_t a; (a = words_.find("  ")) != string::npos;) words_.erase(a, 1); if (words_.empty()) continue;
             const bool act = barred(words_), kid = guard() == 2 && not_for_a_child(words_);
             if (act || kid) { ++dropped; why = kid ? "طفل" : describes_act(words_) ? "صريح" : "كلمة شلتها إنت"; auto log = setting("held", json::array()); log.push_back({{"at", now}, {"why", why}, {"text", kid ? string("") : words_}}); while (log.size() > 60) log.erase(log.begin()); set("held", log);
                 string rest, cur; auto flush = [&] { if (!trim(cur).empty() && !barred(cur) && !(guard() == 2 && not_for_a_child(cur))) rest += cur; cur.clear(); };
                 for (auto c : decode(words_)) { cur += encode({c}); if (c == '.' || c == '!' || c == 0x61F || c == 0x60C || c == '?') flush(); } flush(); words_ = trim(rest);
                 if (words_.empty() || barred(words_)) continue; }
-            parts.push_back(words_); if (parts.size() >= 4) break;
+            feels.push_back(feel); parts.push_back(words_); if (parts.size() >= 4) break;
         }
-        return {{"parts", parts}, {"marks", marks}, {"again", parts.empty() && marks.empty()}, {"dropped", dropped}, {"why", why}};
+        return {{"parts", parts}, {"feels", feels}, {"marks", marks}, {"again", parts.empty() && marks.empty()}, {"dropped", dropped}, {"why", why}};
     }

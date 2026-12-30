@@ -151,6 +151,9 @@ func wishesFrom(list []Wish, took, given []string) M {
 		if w == nil {
 			continue
 		}
+		if w.State == "new" && painterReady() && (w.Why == "" || strings.HasPrefix(w.Why, "بتستنى")) {
+			paintWish(w)
+		}
 		if w.State == "no" {
 			gone = append(gone, w.ID)
 		}
@@ -199,8 +202,8 @@ func keepTwo() {
 	if brain(st.Talk) == nil {
 		st.Talk = top
 	}
-	if st.Send != 0 && brain(st.Send) == nil {
-		st.Send = top
+	if st.Send != 0 && brain(st.Send) == nil { // the phone keeps what it has until he chooses again
+		st.Send = 0
 		packed = nil
 	}
 }

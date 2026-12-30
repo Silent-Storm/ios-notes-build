@@ -257,7 +257,7 @@ func paintLoop() {
 			os.Remove(path("الصور", name))
 			mu.Lock()
 			if w := wish(o.wish); w != nil && w.State == "painting" {
-				w.State = "new"
+				w.State, w.Why = "new", "وقف الرسم. اكبس «ارسمها كمان مرة»."
 			}
 			mu.Unlock()
 		}

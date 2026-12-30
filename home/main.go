@@ -166,7 +166,7 @@ func main() {
 	keepTwo()
 	for _, w := range st.Wishes {
 		if w.State == "painting" { // it was closed in the middle
-			w.State = "new"
+			w.State, w.Why = "new", ""
 		}
 	}
 	tok := make([]byte, 18)

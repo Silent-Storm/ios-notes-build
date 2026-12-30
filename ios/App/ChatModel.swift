@@ -244,20 +244,20 @@ final class ChatModel: ObservableObject {
 
     // MARK: her words
 
-    private typealias Words = (parts: [String], marks: [JSON], plain: String, wants: String, status: room_status)
+    private typealias Words = (parts: [String], feels: [String], marks: [JSON], plain: String, wants: String, status: room_status)
 
     /// The one road all her words take: the page as it stands, and what she writes on it. Nothing is added to his message and nothing in hers is changed.
     /// Empty only when it was one of the three limits, or nothing at all; then she writes again.
     private func write(_ kind: String, hint: String = "", at: Int? = nil, with brain: Engine? = nil) async -> Words? {
         var ask: JSON = ["raw": own, "kind": kind, "hint": hint]; ask["at"] = at
         guard let page = try? mind.call("page", ask), page["waiting"] as? Bool == true, let text = page["text"] as? String else { return nil }
-        var last: Words = ([], [], page["plain"] as? String ?? "", page["wants"] as? String ?? "", ROOM_OK)
+        var last: Words = ([], [], [], page["plain"] as? String ?? "", page["wants"] as? String ?? "", ROOM_OK)
         for turn in 0..<4 {
             let r = await (brain ?? engine).page(text, special: page["special"] as? Bool ?? false, stops: page["stops"] as? [String] ?? [], heat: 0.7 + Float(turn) * 0.1, limit: Int32(page["limit"] as? Int ?? 260))
             guard !Task.isCancelled, r.stats.status != ROOM_CANCELLED else { return nil }
             speed = r.stats.raw; last.status = r.stats.status
             guard r.stats.status == ROOM_OK || r.stats.status == ROOM_TRUNCATED, let done = try? mind.call("page_done", ["raw": own, "text": r.text]) else { return last }
-            last.parts = done["parts"] as? [String] ?? []; last.marks = done["marks"] as? [JSON] ?? []
+            last.parts = done["parts"] as? [String] ?? []; last.feels = done["feels"] as? [String] ?? []; last.marks = done["marks"] as? [JSON] ?? []
             if done["again"] as? Bool != true { break }
         }
         return last
@@ -624,7 +624,7 @@ final class ChatModel: ObservableObject {
                 if voiceNotes, w.wants == "voice" || does("voice") != nil {
                     busy = "بتسجّل…"; if let note = await voiceNote(w.parts, at: Int(Date().timeIntervalSince1970)) { stored = [note] }; busy = nil
                 }
-                if stored.isEmpty { for (i, part) in w.parts.enumerated() { if i > 0 { at += max(1, Int(typingTime(part).rounded())) }; stored.append(["text": part, "at": at]) } }
+                if stored.isEmpty { for (i, part) in w.parts.enumerated() { if i > 0 { at += max(1, Int(typingTime(part).rounded())) }; var one: JSON = ["text": part, "at": at]; if i < w.feels.count, !w.feels[i].isEmpty { one["extra"] = ["feel": w.feels[i]] }; stored.append(one) } }
             }
             guard !Task.isCancelled else { return }
             if !stored.isEmpty {
