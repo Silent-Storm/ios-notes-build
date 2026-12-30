@@ -24,14 +24,16 @@ jobs:
       - uses: actions/checkout@v4
       - { id: c, uses: actions/cache@v4, with: { path: llb, key: llama-linux-b13721-avx2 } }
       - run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost; df -h / | tail -1; free -g
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost; sudo swapoff -a; sudo fallocate -l 14G /mnt/sw 2>/dev/null || sudo fallocate -l 14G /sw; F=$( [ -f /mnt/sw ] && echo /mnt/sw || echo /sw ); sudo chmod 600 $F; sudo mkswap -q $F; sudo swapon $F; df -h / /mnt; free -g
           sudo apt-get install -qq libsqlite3-dev >/dev/null
           pip install -q torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu 2>&1 | tail -2; pip install -q $(cat train/versions.txt) 2>&1 | tail -2
           sed 's/^هي:/نور:/' tools/book.txt > data.txt
           echo '{"name":"نور","number":1,"epochs":5,"exam":["السلام عليكم","كيفك",["تعبان","من الشغل"],"وينك","شو بتعملي"]}' > config.json
           python3 -c "from huggingface_hub import snapshot_download as d; d('unsloth/gemma-4-E2B', local_dir='raw', allow_patterns=['*.json','*.safetensors','*.jinja','tokenizer*'])"; ls -l raw
       - run: /usr/bin/time -v python3 train/train.py --data data.txt --config config.json --model raw --out merged --report report.txt 2>&1 | grep -vE 'page faults|Average|Swaps|Socket|Signals|Page size' ; test -s report.txt; ls -l merged; rm -rf raw
-      - run: ./train/finish.sh merged 1 brain.gguf work
+      - { uses: actions/upload-artifact@v4, with: { name: report, path: report.txt } }
+      - run: |
+          (while true; do free -m | sed -n '2,3p' | tr '\n' ' '; df -h / | tail -1; sleep 20; done) & ./train/finish.sh merged 1 brain.gguf work
       - run: |
           git clone -q --depth 1 -b b13721 https://github.com/ggml-org/llama.cpp llama
           g++ -O2 -std=c++17 -Icore -Illama/include -Illama/ggml/include tools/page_exam.cpp core/room_core.cpp core/room_mind.cpp $(find llb -name 'libllama.a') $(find llb -name 'libggml.a') $(find llb -name 'libggml-cpu.a') $(find llb -name 'libggml-base.a') -lsqlite3 -lpthread -fopenmp -ldl -o page_exam
