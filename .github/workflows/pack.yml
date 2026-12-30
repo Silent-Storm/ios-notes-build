@@ -15,8 +15,8 @@ jobs:
           mkdir -p z tools/talk tools/paint
           gh release download b13721 -R ggml-org/llama.cpp -p '*bin-win-cpu-x64.zip' -D z
           T=$(gh release list -R leejet/stable-diffusion.cpp -L 1 --json tagName --jq '.[0].tagName'); echo "PAINTER $T"; gh release view $T -R leejet/stable-diffusion.cpp --json assets --jq '.assets[].name'
-          gh release download $T -R leejet/stable-diffusion.cpp -p '*win-avx2-x64.zip' -D z || gh release download $T -R leejet/stable-diffusion.cpp -p '*win*x64.zip' -D z; ls -l z
-          for f in z/*llama*.zip; do unzip -qo "$f" -d t1; done; for f in z/*; do case "$f" in *llama*) ;; *) unzip -qo "$f" -d t2;; esac; done
+          gh release download $T -R leejet/stable-diffusion.cpp -p '*win-cpu-x64.zip' -D z; ls -l z
+          for f in z/*llama*.zip; do 7z x -bso0 -y "$f" -ot1; done; for f in z/*; do case "$f" in *llama*) ;; *) 7z x -bso0 -y "$f" -ot2;; esac; done
           find t1 t2 -type f | head -80
           D=$(dirname "$(find t1 -name llama-server.exe | head -1)"); cp "$D"/llama-server.exe "$D"/*.dll tools/talk/; cp $(find t1 -iname 'LICENSE*' | head -1) tools/talk/ || true
           D=$(dirname "$(find t2 -name 'sd-cli.exe' | head -1)"); cp "$D"/sd-cli.exe "$D"/*.dll tools/paint/ 2>/dev/null || cp "$D"/sd-cli.exe tools/paint/; cp $(find t2 -iname '*LICENSE*' | head -1) tools/paint/ || true
