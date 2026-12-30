@@ -95,7 +95,7 @@ func notebook(num int, data string) []byte {
 			cell("code", "!pip install -q "+strings.TrimSpace(file("versions.txt"))),
 			cell("code", put),
 			cell("code", "from huggingface_hub import snapshot_download\nsnapshot_download('unsloth/gemma-4-E2B', local_dir='/tmp/raw', allow_patterns=['*.json', '*.safetensors', '*.jinja', 'tokenizer*'])\nprint('الخام جاهز')"),
-			cell("code", "!cd /tmp/w && CUDA_VISIBLE_DEVICES=0 python train.py --data data.txt --config config.json --model /tmp/raw --out /tmp/merged --report /kaggle/working/report.txt --minutes 480 && rm -rf /tmp/raw\nassert os.path.exists('/kaggle/working/report.txt') and os.path.isdir('/tmp/merged'), 'التدريب ما كمل'"),
+			cell("code", "!cd /tmp/w && python train.py --data data.txt --config config.json --model /tmp/raw --out /tmp/merged --report /kaggle/working/report.txt --minutes 480 && rm -rf /tmp/raw\nassert os.path.exists('/kaggle/working/report.txt') and os.path.isdir('/tmp/merged'), 'التدريب ما كمل'"),
 			cell("code", "!bash /tmp/w/finish.sh /tmp/merged "+fmt.Sprint(num)+" /kaggle/working/brain.gguf /tmp/f\nassert os.path.getsize('/kaggle/working/brain.gguf') > 1e9\nprint('خلص')"),
 		}}
 	b, _ := json.Marshal(nb)

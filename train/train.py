@@ -51,8 +51,15 @@ def main():
     train = [encode(tok, p, limit) for p in talks + life]; test = [encode(tok, p, limit) for p in held]
     print(f"محادثات للتدريب {len(talks)}، للامتحان {len(held)}، صفحات عن حياتها {len(life)}، أطول من اللازم {long_}", flush=True)
     cuda = torch.cuda.is_available(); dev = "cuda:0" if cuda else "cpu"
-    model = AutoModelForCausalLM.from_pretrained(a.model, dtype=torch.bfloat16, device_map={"": dev}, low_cpu_mem_usage=True)
-    print(type(model).__name__, dev, f"{sum(p.numel() for p in model.parameters()) / 1e9:.2f}B", flush=True)
+    def load(dtype, where): return AutoModelForCausalLM.from_pretrained(a.model, dtype=dtype, device_map=where, low_cpu_mem_usage=True)
+    half = torch.bfloat16; model = load(half, {"": dev})
+    if cuda: # كرت T4 بيعمل هالنوع من الأرقام بالمحاكاة. إذا رفض، بينقسم العقل على الكرتين بأرقام كاملة
+        try:
+            with torch.no_grad(): good = torch.isfinite(model(input_ids=torch.tensor([train[0][0][:64]], device=dev)).logits.float()).all().item()
+        except Exception as e: print("تجربة:", e, flush=True); good = False
+        if not good:
+            del model; gc.collect(); torch.cuda.empty_cache(); half = torch.float32; model = load(half, "auto"); print("أرقام كاملة على", torch.cuda.device_count(), "كروت", flush=True)
+    print(type(model).__name__, dev, half, f"{sum(p.numel() for p in model.parameters()) / 1e9:.2f}B", flush=True)
     names = [k for k, m in model.named_modules() if isinstance(m, torch.nn.Linear) and re.search(r"\.layers\.\d+\.(self_attn\.[qkvo]_proj|mlp\.(gate|up|down)_proj)$", k) and not re.search(r"vision|audio", k)]
     assert names, "ما لقيت طبقات العقل"
     def talk(m, history):
@@ -82,16 +89,21 @@ def main():
     weights = [p for p in model.parameters() if p.requires_grad]; opt = torch.optim.AdamW(weights, lr=0, weight_decay=0.01)
     def loss_of(x):
         ids, lab = (torch.tensor(v, device=dev) for v in x); at = (lab[1:] != -100).nonzero().squeeze(-1)
-        with torch.autocast(dev.split(":")[0], dtype=torch.bfloat16): o = model(input_ids=ids[None], attention_mask=torch.ones_like(ids)[None], logits_to_keep=at).logits[0]
-        return torch.nn.functional.cross_entropy(o.float(), lab[1:][at], reduction="sum"), len(at)
+        with torch.autocast(dev.split(":")[0], dtype=torch.bfloat16, enabled=half == torch.bfloat16): o = model(input_ids=ids[None], attention_mask=torch.ones_like(ids)[None], logits_to_keep=at).logits[0]
+        return torch.nn.functional.cross_entropy(o.float(), lab[1:][at].to(o.device), reduction="sum"), len(at)
     def check():
         if not test: return None
         model.eval(); s = n_ = 0
         with torch.no_grad():
             for x in test: l, k = loss_of(x); s += l.item(); n_ += k
         return s / n_
-    group = 4 if len(train) > 30 else 2; epochs = int(cfg.get("epochs", 0)) or (6 if len(train) < 150 else 5 if len(train) < 400 else 4); steps = math.ceil(len(train) / group) * epochs; lr = float(cfg.get("lr", 2e-4))
-    best, keep, bad, log, step = check(), None, 0, [], 0; log.append((0, None, best)); print("قبل التدريب:", best, flush=True); stop = False
+    best = keep = None; bad = 0
+    def hold(e): # النسخة الأحسن بتنحفظ، حتى لو كانت بنص دورة
+        nonlocal best, keep, bad
+        if e is None or best is None or e < best - 0.002: best, bad, keep = e, 0, {k: v.detach().cpu().clone() for k, v in get_peft_model_state_dict(model).items()}
+        else: bad += 1
+    group = 4 if len(train) > 30 else 2; epochs = int(cfg.get("epochs", 0)) or (6 if len(train) < 150 else 5 if len(train) < 400 else 4); steps = math.ceil(len(train) / group) * epochs; lr = float(cfg.get("lr", 1e-4))
+    best, log, step = check(), [], 0; log.append((0, None, best)); print("قبل التدريب:", best, flush=True); stop = False
     for ep in range(epochs):
         order = list(range(len(train))); random.shuffle(order); model.train(); seen = tot = 0
         for i in range(0, len(order), group):
@@ -101,14 +113,14 @@ def main():
             for g in opt.param_groups: g["lr"] = now
             torch.nn.utils.clip_grad_norm_(weights, 1.0); opt.step(); opt.zero_grad(set_to_none=True)
             if (time.time() - start) / 60 > a.minutes: stop = True; break
+            if test and i + group < len(order) and i // group == len(order) // group // 2: half = check(); model.train(); print(f"  نص دورة: امتحان {half:.3f}", flush=True); hold(half)
         e = check(); log.append((ep + 1, tot / max(1, seen), e)); print(f"دورة {ep + 1}/{epochs}: تعلّم {tot / max(1, seen):.3f}، امتحان {e if e is None else round(e, 3)}، دقايق {(time.time() - start) / 60:.0f}", flush=True)
         if not math.isfinite(tot): sys.exit("التدريب خرب: أرقام غير صحيحة. ما في عقل جديد.")
-        if e is None or best is None or e < best - 0.002: best, bad, keep = e, 0, {k: v.detach().cpu().clone() for k, v in get_peft_model_state_dict(model).items()}
-        else: bad += 1
-        if stop or bad >= 2: break
+        hold(e)
+        if stop or bad >= 3: break
     if keep is None: sys.exit("ما تحسّن العقل بهالكتب. ما في عقل جديد، واللي عندك بيضل.")
     set_peft_model_state_dict(model, keep); model.gradient_checkpointing_disable(); after = exam(model)
-    model = model.merge_and_unload(); model.save_pretrained(a.out, safe_serialization=True, max_shard_size="4GB"); tok.save_pretrained(a.out)
+    model = model.merge_and_unload(); model = model.to(torch.bfloat16) if half == torch.float32 else model; model.save_pretrained(a.out, safe_serialization=True, max_shard_size="4GB"); tok.save_pretrained(a.out)
     with open(a.report, "w", encoding="utf-8") as f:
         f.write(f"عقل رقم {cfg.get('number', '?')}\nمحادثات التدريب: {len(talks)} | امتحان: {len(held)} | صفحات حياتها: {len(life)}\nوقت التدريب: {(time.time() - start) / 60:.0f} دقيقة على {torch.cuda.get_device_name(0) if cuda else 'معالج عادي'}\n")
         if long_: f.write(f"انتبه: {long_} محادثة طويلة جدًا، وانقصّ آخرها.\n")

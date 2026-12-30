@@ -132,7 +132,7 @@
             string words_; for (size_t i = 0; i < line.size();) { // (اغنية: ...) (صورة: ...) (صوت) are things she does
                 if (line[i] == '(') { const size_t z = line.find(')', i); if (z != string::npos) {
                     const string in_ = trim(line.substr(i + 1, z - i - 1)); const size_t c = in_.find(':'); const string k = plain(c == string::npos ? in_ : in_.substr(0, c)), v = c == string::npos ? "" : trim(in_.substr(c + 1));
-                    const string kind = k == "اغنيه" ? "song" : k == "صوره" ? "photo" : k == "صوت" ? "voice" : k == "فيديو" ? "video" : k == "بحث" ? "search" : k == "اتصال" ? "call" : "";
+                    const string kind = k == "اغنيه" ? "song" : k == "صوره بروفايل" ? "face" : k == "صوره" ? "photo" : k == "صوت" ? "voice" : k == "فيديو" ? "video" : k == "بحث" ? "search" : k == "اتصال" ? "call" : "";
                     if (!kind.empty()) { if (guard() != 2) marks.push_back({{"kind", kind}, {"what", v}}); i = z + 1; continue; } } }
                 words_ += line[i++];
             }

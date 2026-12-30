@@ -622,8 +622,21 @@ final class ChatModel: ObservableObject {
                     if PartsStore.shared.ready("photos") { rememberPhoto(w.plain) } else { hint = Hint(text: "ما ضل عندها صور جاهزة. ارسملها من الكمبيوتر، أو نزّل كاميرتها.", fix: .files) }
                 }
             }
+            if let f = does("face"), !child, let p = try? mind.call("pic_pick", ["text": f["what"] as? String ?? ""]), let file = p["file"] as? String { // she feels like another picture of herself
+                try? FileManager.default.removeItem(at: Home.facePicture); try? FileManager.default.copyItem(at: Media.url(file), to: Home.facePicture); HerFace.fresh(); countAlbum(); objectWillChange.send()
+            }
             settleLater()
         } catch { problem = error.localizedDescription }
+    }
+
+    /// She writes without commas; her voice still has to breathe. Only what the voice reads is touched.
+    nonisolated static func breathe(_ t: String) -> String {
+        var out: [String] = [], run = 0
+        for w in t.split(separator: " ").map(String.init) {
+            if run >= 4, ["بس", "لأنه", "لإنه", "عشان", "وبعدين", "بعدين", "يعني", "ولما", "إذا", "وإذا", "مع", "لحد"].contains(w), let l = out.last, !"،.!?؟,".contains(l.last ?? " ") { out[out.count - 1] = l + "،"; run = 0 }
+            out.append(w); run = "،.!?؟,".contains(w.last ?? " ") ? 0 : run + 1
+        }
+        return out.joined(separator: " ")
     }
 
 
@@ -695,7 +708,7 @@ final class ChatModel: ObservableObject {
     private func voiceNote(_ parts: [String], at: Int) async -> JSON? {
         let text = parts.joined(separator: "\n")
         do {
-            let sound = try await Voice.shared.tell(parts.joined(separator: ". "))
+            let sound = try await Voice.shared.tell(parts.map(Self.breathe).joined(separator: ". "))
             let file = try Media.save(sound: sound)
             return ["text": text, "at": at, "media": "voice", "file": file, "extra": ["seconds": Double(sound.count) / 24_000]]
         } catch { return nil }
