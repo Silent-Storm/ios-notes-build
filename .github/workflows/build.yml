@@ -104,7 +104,7 @@ jobs:
           LINK=$(ask "do/all?x=1" -d '{}' | python3 -c "import json,sys;d=json.load(sys.stdin);k=d['phone']['link'];print(k.split('?')[0]+'?h=127.0.0.1&'+k.split('&',1)[1])")
           ID=$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1); xcrun simctl terminate $ID com.silentstorm.room || true; xcrun simctl launch $ID com.silentstorm.room -demo house -pair "$LINK"
           for i in $(seq 1 40); do sleep 2; ask "do/all?x=1" -d '{}' | python3 -c "import json,sys;p=json.load(sys.stdin)['phone'];print('PHONE',p['app'],p['brain'],p['got']==p['release'],p['left']);sys.exit(0 if p['got']==p['release'] and p['brain']==1 else 1)" && break; done
-          xcrun simctl io $ID screenshot home-done.png; pkill homeprog; [ $i -lt 40 ]
+          xcrun simctl io $ID screenshot screen-0home.png; pkill homeprog; [ $i -lt 40 ]
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "simulator", path: "*.png", retention-days: 7, if-no-files-found: ignore }

@@ -142,7 +142,7 @@
                 string rest, cur; auto flush = [&] { if (!trim(cur).empty() && !barred(cur) && !(guard() == 2 && not_for_a_child(cur))) rest += cur; cur.clear(); };
                 for (auto c : decode(words_)) { cur += encode({c}); if (c == '.' || c == '!' || c == 0x61F || c == 0x60C || c == '?') flush(); } flush(); words_ = trim(rest);
                 if (words_.empty() || barred(words_)) continue; }
-            parts.push_back(words_); if (parts.size() >= 6) break;
+            parts.push_back(words_); if (parts.size() >= 4) break;
         }
         return {{"parts", parts}, {"marks", marks}, {"again", parts.empty() && marks.empty()}, {"dropped", dropped}, {"why", why}};
     }

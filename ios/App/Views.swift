@@ -190,6 +190,7 @@ struct ChatView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom)
                 .onAppear {
+                    Task { for wait in [120, 500] { try? await Task.sleep(for: .milliseconds(wait)); if firstNew == nil { proxy.scrollTo("end", anchor: .bottom) } } } // pictures grow while they load
                     guard firstNew == nil, readTo > 0 else { readTo = chat.messages.last?.id ?? 0; return }
                     let new = chat.messages.filter { $0.id > readTo && !$0.mine }
                     if new.count > 3 { firstNew = new.first?.id; Task { try? await Task.sleep(for: .milliseconds(250)); proxy.scrollTo("new", anchor: .top) } } // he begins where he stopped

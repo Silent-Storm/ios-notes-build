@@ -285,7 +285,9 @@ func herWords(t string) ([]string, int) {
 			held++
 			continue
 		}
-		o = append(o, l)
+		if o = append(o, l); len(o) == 4 { // as in the app
+			break
+		}
 	}
 	return o, held
 }

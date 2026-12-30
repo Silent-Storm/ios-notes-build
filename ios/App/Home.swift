@@ -35,10 +35,12 @@ final class Home: ObservableObject {
     private static func query(_ more: [CFString: Any] = [:]) -> CFDictionary {
         ([kSecClass: kSecClassGenericPassword, kSecAttrService: "home", kSecAttrAccount: "key"] as [CFString: Any]).merging(more) { $1 } as CFDictionary
     }
+    private static var keyFile: URL { folder.appending(path: "key") } // only where the signing gives no keychain
     private static var key: SymmetricKey? {
         var out: AnyObject?
-        guard SecItemCopyMatching(query([kSecReturnData: true]), &out) == errSecSuccess, let d = out as? Data, d.count == 32 else { return nil }
-        return SymmetricKey(data: d)
+        if SecItemCopyMatching(query([kSecReturnData: true]), &out) == errSecSuccess, let d = out as? Data, d.count == 32 { return SymmetricKey(data: d) }
+        if let d = try? Data(contentsOf: keyFile), d.count == 32 { return SymmetricKey(data: d) }
+        return nil
     }
     private var hosts: [String] { get { UserDefaults.standard.stringArray(forKey: "home.hosts") ?? [] } set { UserDefaults.standard.set(newValue, forKey: "home.hosts") } }
 
@@ -50,11 +52,12 @@ final class Home: ObservableObject {
         guard let d = Data(base64Encoded: k), d.count == 32, let port = Int(v("p")) else { problem = "المربع مش واضح. صوّره كمان مرة."; return }
         let list = v("h").split(separator: ",").map(String.init).filter(Self.local)
         guard !list.isEmpty else { problem = "الكمبيوتر مش على شبكة البيت."; return }
-        SecItemDelete(Self.query()); SecItemAdd(Self.query([kSecValueData: d, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]), nil)
+        SecItemDelete(Self.query()); try? FileManager.default.removeItem(at: Self.keyFile)
+        if SecItemAdd(Self.query([kSecValueData: d, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]), nil) != errSecSuccess { try? d.write(to: Self.keyFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
         hosts = list.map { "\($0):\(port)" }; paired = true; problem = nil; justPaired = true
         look()
     }
-    func forget() { stop(); SecItemDelete(Self.query()); hosts = []; paired = false; waiting = []; news = nil }
+    func forget() { stop(); SecItemDelete(Self.query()); try? FileManager.default.removeItem(at: Self.keyFile); hosts = []; paired = false; waiting = []; news = nil }
 
     /// Never anything outside the house.
     nonisolated static func local(_ ip: String) -> Bool {

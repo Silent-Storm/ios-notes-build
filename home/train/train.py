@@ -10,7 +10,7 @@ def pages(text, me):
         lines = [l.strip() for l in block.split("\n") if l.strip()]
         if not lines: continue
         if lines[0].startswith("##"):  # صفحة من «مين هي»: تُقرأ كلها
-            t = "\n".join(l.lstrip("# ") for l in lines) + "\n"; out.append((t, [(0, len(t))], True)); continue
+            t = "\n".join(l.lstrip("# ") for l in lines) + "\n"; out.append((t, [(0, len(t), len(t))], True)); continue
         if not lines[0].startswith("#"): lines.insert(0, "#")
         out.append(page(lines, me))
     return [p for p in out if p[1]]
@@ -21,18 +21,20 @@ def page(lines, me):
         if l.startswith(me + ":"):
             a = len(t) + len(me) + 1; t += l + "\n"
             nxt = lines[i + 1] if i + 1 < len(lines) else ""   # أين تتوقف: بداية السطر التالي من كلامها أيضًا
-            spans.append((a, len(t) + (1 if nxt.startswith("#") else nxt.find(":") + 1 if nxt else 0)))
+            spans.append((a, len(t) + (1 if nxt.startswith("#") else nxt.find(":") + 1 if nxt else 0), len(t) - 1))
         else: t += l + "\n"
     return t, spans, False
 
 def encode(tok, p, limit):
+    """أرقام الصفحة، أي منها كلامها، ووزن كل رقم: لحظة السكوت أثقل، حتى تتعلم متى يأتي دوره."""
     text, spans, _ = p
     e = tok(text, add_special_tokens=False, return_offsets_mapping=True)
-    ids = [tok.bos_token_id] + e["input_ids"]; lab = [-100]
-    for (a, b), i in zip(e["offset_mapping"], e["input_ids"]): lab.append(i if any(a >= x and a < y for x, y in spans) and b > a else -100)
-    if lab[-1] != -100: ids.append(tok.eos_token_id); lab.append(tok.eos_token_id)
-    return ids[:limit], lab[:limit]
-
+    ids = [tok.bos_token_id] + e["input_ids"]; lab = [-100]; w = [0.0]
+    for (a, b), i in zip(e["offset_mapping"], e["input_ids"]):
+        in_ = next((z for x, y, z in spans if x <= a < y), None) if b > a else None
+        lab.append(-100 if in_ is None else i); w.append(0.0 if in_ is None else 2.0 if a >= in_ else 1.0)
+    if lab[-1] != -100: ids.append(tok.eos_token_id); lab.append(tok.eos_token_id); w.append(2.0)
+    return ids[:limit], lab[:limit], w[:limit]
 
 def main():
     ap = argparse.ArgumentParser()
@@ -88,9 +90,9 @@ def main():
     model.enable_input_require_grads(); model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False}); model.config.use_cache = False
     weights = [p for p in model.parameters() if p.requires_grad]; opt = torch.optim.AdamW(weights, lr=0, weight_decay=0.01)
     def loss_of(x):
-        ids, lab = (torch.tensor(v, device=dev) for v in x); at = (lab[1:] != -100).nonzero().squeeze(-1)
+        ids, lab, w = (torch.tensor(v, device=dev) for v in x); at = (lab[1:] != -100).nonzero().squeeze(-1)
         with torch.autocast(dev.split(":")[0], dtype=torch.bfloat16, enabled=half == torch.bfloat16): o = model(input_ids=ids[None], attention_mask=torch.ones_like(ids)[None], logits_to_keep=at).logits[0]
-        return torch.nn.functional.cross_entropy(o.float(), lab[1:][at].to(o.device), reduction="sum"), len(at)
+        return torch.nn.functional.cross_entropy(o.float(), lab[1:][at].to(o.device), reduction="none").mul(w[1:][at].to(o.device)).sum(), w[1:][at].sum().item()
     def check():
         if not test: return None
         model.eval(); s = n_ = 0
@@ -102,12 +104,12 @@ def main():
         nonlocal best, keep, bad
         if e is None or best is None or e < best - 0.002: best, bad, keep = e, 0, {k: v.detach().cpu().clone() for k, v in get_peft_model_state_dict(model).items()}
         else: bad += 1
-    group = 4 if len(train) > 30 else 2; epochs = int(cfg.get("epochs", 0)) or (6 if len(train) < 150 else 5 if len(train) < 400 else 4); steps = math.ceil(len(train) / group) * epochs; lr = float(cfg.get("lr", 1e-4))
+    group = 4 if len(train) > 30 else 2; epochs = int(cfg.get("epochs", 0)) or (6 if len(train) < 150 else 5 if len(train) < 400 else 4); steps = math.ceil(len(train) / group) * epochs; lr = float(cfg.get("lr", 1.5e-4))
     best, log, step = check(), [], 0; log.append((0, None, best)); print("قبل التدريب:", best, flush=True); stop = False
     for ep in range(epochs):
         order = list(range(len(train))); random.shuffle(order); model.train(); seen = tot = 0
         for i in range(0, len(order), group):
-            part = [train[j] for j in order[i:i + group]]; k = sum(sum(v != -100 for v in x[1][1:]) for x in part) or 1
+            part = [train[j] for j in order[i:i + group]]; k = sum(sum(x[2][1:]) for x in part) or 1
             for x in part: l, m_ = loss_of(x); (l / k).backward(); tot += l.item(); seen += m_
             step += 1; now = lr * min(1, step / max(1, steps * 0.06)) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(1, step / steps))))
             for g in opt.param_groups: g["lr"] = now
