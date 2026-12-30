@@ -522,6 +522,7 @@ struct room_mind {
         if (u.contains("days")) { if (u["days"].size() > 400) throw bad("days"); for (auto & x : u["days"]) t["days"].push_back({{"a", checked(x.at("a"), 30)}, {"t", checked(x.at("t"), 260)}}); }
         for (auto k : {"ate", "wear"}) if (u.contains(k)) { if (u[k].empty() || u[k].size() > 40) throw bad(k); for (auto & x : u[k]) t[k].push_back(checked(x, 160)); }
         if (u.contains("look")) { const string l = checked(u["look"], 200); if (!decent(l)) throw bad("look"); t["look"] = l; }
+        if (u.contains("sheet")) t["sheet"] = checked(u["sheet"], 700);
         if (u.contains("photo_style")) { const string l = checked(u["photo_style"], 200); if (!decent(l)) throw bad("look"); t["photo_style"] = l; }
         return t;
     }

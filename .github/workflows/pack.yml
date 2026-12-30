@@ -25,16 +25,16 @@ jobs:
       - if: inputs.try == 'yes'
         run: |
           cd home && go vet . && go build -ldflags "-H windowsgui -s -w" -o ../out/home.exe . && cd ..
-          mkdir -p "out/أدوات" "h/الملفات الكبيرة"; cp -r kit/* "out/أدوات/"
+          mkdir -p "out/أدوات" "out/h/الملفات الكبيرة"; cp -r kit/* "out/أدوات/"
           g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2"; }
-          g brain.gguf unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf & g draw.gguf unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g read.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait; mv draw.gguf read.gguf vae.safetensors "h/الملفات الكبيرة/"; export PYTHONUTF8=1
+          g brain.gguf unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf & g draw.gguf unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g read.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait; mv draw.gguf read.gguf vae.safetensors "out/h/الملفات الكبيرة/"; export PYTHONUTF8=1
           python - <<'P'
           import http.server, threading, subprocess, os, json, time, urllib.request
           class K(http.server.BaseHTTPRequestHandler):
               def log_message(s,*a): pass
               def do_POST(s): s.rfile.read(int(s.headers['Content-Length'])); K.auth=s.headers['Authorization']; s.send_response(200); s.send_header('Content-Length','2'); s.end_headers(); s.wfile.write(b'{}')
           threading.Thread(target=http.server.HTTPServer(('127.0.0.1',47555),K).serve_forever,daemon=True).start()
-          r=os.path.abspath('h'); p=subprocess.Popen([os.path.abspath('out/home.exe')],env={**os.environ,'HOME_ROOT':r,'HOME_TOKEN':'tk','HOME_BRAIN':os.path.abspath('brain.gguf'),'HOME_KAGGLE':'http://127.0.0.1:47555/'}); time.sleep(4)
+          r=os.path.abspath('out/h'); p=subprocess.Popen([os.path.abspath('out/home.exe')],env={**os.environ,'HOME_ROOT':r,'HOME_TOKEN':'tk','HOME_BRAIN':os.path.abspath('brain.gguf'),'HOME_KAGGLE':'http://127.0.0.1:47555/'}); time.sleep(4)
           def do(a,**q):
               x=urllib.request.Request(f'http://127.0.0.1:47110/do/{a}?k=tk',data=json.dumps(q).encode(),headers={'X-Home':'1'}); return json.load(urllib.request.urlopen(x,timeout=1500))
           bad=[]
@@ -43,7 +43,7 @@ jobs:
           b=do('book_new',name='أول',text='هو: مرحبا\nهي: هلا\n'); ok(not do('book_ready',id=b['id'],ready=True).get('error'),'book')
           t=time.time(); x=do('say',talk=[{'text':'السلام عليكم'}]); print(x,round(time.time()-t)); ok(bool(x.get('parts')),'talks on Windows')
           t=time.time(); x=do('say',talk=[{'text':'السلام عليكم'},{'she':True,'text':'اهلين'},{'text':'كيفك'}]); print(x,round(time.time()-t))
-          print(do('paint',card='s1',count=1)); t=time.time()
+          g=do('paint',card='s1',count=1); print(g); t=time.time() - (9999 if g.get('error') else 0); a=do('all')
           while time.time()-t<1500:
               time.sleep(8); a=do('all')
               if a['pics'] or a['paint'].get('error'): break
