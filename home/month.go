@@ -214,21 +214,38 @@ func monthsTaken(x map[string]string) { // the phone did as he decided: the talk
 	}
 }
 
-const pieceLines = 50
+// One talk at a time, and a long one in parts, so nothing small is lost inside something big.
+func (m *Month) pieces() [][2]int {
+	o, a := [][2]int{}, 0
+	for i := range m.Lines {
+		if i > a && (i-a >= 26 || (i-a >= 6 && m.Lines[i].At-m.Lines[i-1].At > 3*3600)) {
+			o, a = append(o, [2]int{a, i}), i
+		}
+	}
+	if a < len(m.Lines) {
+		o = append(o, [2]int{a, len(m.Lines)})
+	}
+	return o
+}
 
-func pieces(n int) int { return (n + pieceLines - 1) / pieceLines }
+const monthSystem = `You read a piece of a private chat between a man (هو) and his girlfriend (هي), in Palestinian colloquial Arabic. Write down only what is worth remembering a year from now. Reply only with the JSON.
+Always worth it: a job or a study step, an interview or an appointment, illness, hospital or an operation of anyone, an allergy, a visit or a trip, a wedding, a birth or a death, a promise, a quarrel and how it ended, a decision, names of people and who they are, what he or she loves or cannot stand.
+Never worth it: greetings, good night, cooking and eating today, weather today, what they are doing right now, jokes, flirting.
+Many pieces have nothing: then the list is empty.
+"text": one short sentence in simple Palestinian Arabic, told about them from outside: start with "هو" when it is about him, "هي" when it is about her, "هم" when it happened between them. Never copy a line with "أنا" as it is; turn it around: "أنا مسافر" becomes "هو مسافر". Keep names, numbers and days exactly as written. Say only what is written.
+"who": he, she or both, the same as the first word. "lines": the numbers of only the lines that say it.`
 
-const monthSystem = `You read a piece of a private chat between a man (هو) and his girlfriend (هي), in Palestinian colloquial Arabic. Pick out only what is worth remembering a year from now. Reply only with the JSON.
-Worth it: dates and plans, people and what they did, promises, quarrels and making up, facts about him or about her, likes and dislikes, news from work or family, health, a big moment between them.
-Not worth it: greetings, small talk, what they are doing right now, food of the day, jokes, flirting. Most pieces have between zero and four things. An empty list is a good answer.
-For each thing:
-"who": "he" if it is about him or he said it about himself, "she" if it is about her or she said it about herself, "both" if it happened between them.
-"kind": date, person, promise, quarrel, fact, happy or other.
-"text": one short sentence in simple Palestinian Arabic, starting with "هو" or "هي" or "هم", with the names, numbers and days exactly as written. Say only what is written. Never guess, never add.
-"lines": the numbers of the lines it came from, one to four of them.`
+// Two pieces already done, so that it is clear what is wanted.
+var monthShown = []M{
+	{"role": "user", "content": "[2025-03-04]\n1 هو: مرحبا\n2 هي: أهلين، كيفك\n3 هو: تعبان شوي\n4 هو: أختي ولدت مبارح، جابت بنت وسموها ليان\n5 هي: يا عمري! مبروك\n6 هو: وأنا يوم الخميس عندي موعد عند دكتور الأسنان\n7 هي: لا تخاف\n8 هو: ههههه\n9 هي: أنا بخاف من الكلاب أكثر من الدكاترة، من وأنا صغيرة\n10 هو: شو طابخة\n11 هي: رز"},
+	{"role": "assistant", "content": `{"things":[{"who":"he","kind":"person","text":"هو أخته ولدت بنت وسموها ليان","lines":[4]},{"who":"he","kind":"date","text":"هو كان عنده موعد عند دكتور الأسنان يوم الخميس","lines":[6]},{"who":"she","kind":"fact","text":"هي بتخاف من الكلاب من وهي صغيرة","lines":[9]}]}`},
+	{"role": "user", "content": "[2025-03-06]\n1 هي: وينك\n2 هو: بالشغل\n3 هي: طيب\n4 هو: شو في\n5 هي: ولا إشي، اشتقتلك\n6 هو: وأنا\n7 هي: كلت؟\n8 هو: اه"},
+	{"role": "assistant", "content": `{"things":[]}`},
+}
 
 func (m *Month) piece(i int) (string, []Line) {
-	l := m.Lines[i*pieceLines : min(len(m.Lines), (i+1)*pieceLines)]
+	at := m.pieces()[i]
+	l := m.Lines[at[0]:at[1]]
 	o, day := "", ""
 	for n, x := range l {
 		if d := time.Unix(x.At+m.Off, 0).UTC().Format("2006-01-02"); d != day {
@@ -246,6 +263,19 @@ func (m *Month) piece(i int) (string, []Line) {
 		o += fmt.Sprintf("%d %s: %s\n", n+1, w, string(t))
 	}
 	return o, l
+}
+
+// Whom it is about stands in its first word; a line he only copied is kept as what was said.
+func told(w, t string) (string, string) {
+	for _, x := range []struct{ word, who string }{{"هو", "he"}, {"هي", "she"}, {"هم", "both"}} {
+		if q, ok := strings.CutPrefix(t, x.word+":"); ok && x.who != "both" {
+			return x.who, x.word + " " + map[string]string{"he": "حكى", "she": "حكت"}[x.who] + ": «" + strings.TrimSpace(q) + "»"
+		}
+		if strings.HasPrefix(t, x.word+" ") {
+			return x.who, t
+		}
+	}
+	return w, t
 }
 
 func near(a, b string) bool {
@@ -267,7 +297,7 @@ func readPiece(text string, l []Line) ([]Point, error) {
 		Choices []struct{ Message struct{ Content string } }
 	}
 	one := M{"type": "object", "properties": M{"who": M{"type": "string", "enum": []string{"he", "she", "both"}}, "kind": M{"type": "string", "enum": []string{"date", "person", "promise", "quarrel", "fact", "happy", "other"}}, "text": M{"type": "string", "maxLength": 240}, "lines": M{"type": "array", "items": M{"type": "integer", "minimum": 1, "maximum": len(l)}, "minItems": 1, "maxItems": 4}}, "required": []string{"who", "kind", "text", "lines"}, "additionalProperties": false}
-	body := M{"messages": []M{{"role": "system", "content": monthSystem}, {"role": "user", "content": text}}, "temperature": 0.1, "max_tokens": 900, "chat_template_kwargs": M{"enable_thinking": false},
+	body := M{"messages": append(append([]M{{"role": "system", "content": monthSystem}}, monthShown...), M{"role": "user", "content": text}), "cache_prompt": true, "temperature": 0.0, "max_tokens": 900, "chat_template_kwargs": M{"enable_thinking": false},
 		"response_format": M{"type": "json_schema", "json_schema": M{"name": "month", "schema": M{"type": "object", "properties": M{"things": M{"type": "array", "items": one, "maxItems": 6}}, "required": []string{"things"}, "additionalProperties": false}}}}
 	if err := quietPost(mouthAt+"/v1/chat/completions", body, &o); err != nil || len(o.Choices) == 0 {
 		return nil, say("القارئ ما جاوب")
@@ -294,6 +324,7 @@ func readPiece(text string, l []Line) ([]Point, error) {
 				}
 			}
 		}
+		p.Who, p.Text = told(p.Who, p.Text)
 		if p.Text != "" && len(p.IDs) > 0 {
 			r = append(r, p)
 		}
@@ -317,7 +348,7 @@ func readMonth(name string) {
 			mu.Unlock()
 			return
 		}
-		if m.Done >= pieces(len(m.Lines)) {
+		if m.Done >= len(m.pieces()) {
 			v.State, v.Part = "ready", v.Of
 			save()
 			mu.Unlock()
@@ -368,7 +399,7 @@ func readMonth(name string) {
 				}
 			}
 			m.Done++
-			v.Part, v.Of = m.Done, pieces(len(m.Lines))
+			v.Part, v.Of = m.Done, len(m.pieces())
 			putMonth(name, m)
 			save()
 		}
@@ -390,13 +421,14 @@ func init() {
 		if len(st.Months.Pub) == 0 || st.Months.List[name] != nil {
 			return nil
 		}
-		if err := putMonth(name, &Month{Lines: x.Messages, Off: x.Off}); err != nil {
+		m := &Month{Lines: x.Messages, Off: x.Off}
+		if err := putMonth(name, m); err != nil {
 			return err
 		}
 		if st.Months.List == nil {
 			st.Months.List = map[string]*MonthMark{}
 		}
-		st.Months.List[name] = &MonthMark{State: "new", N: len(x.Messages), Of: pieces(len(x.Messages))}
+		st.Months.List[name] = &MonthMark{State: "new", N: len(x.Messages), Of: len(m.pieces())}
 		save()
 		return nil
 	}
