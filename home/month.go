@@ -9,9 +9,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -45,6 +47,7 @@ type Point struct {
 	At   int64   `json:"at"`
 	IDs  []int64 `json:"ids"` // the very messages it came from
 	By   string  `json:"by"`  // "" the reader, "me" his own words
+	Sure float64 `json:"sure"`
 }
 type Month struct {
 	Lines  []Line  `json:"lines"`
@@ -228,20 +231,63 @@ func (m *Month) pieces() [][2]int {
 	return o
 }
 
-const monthSystem = `You read a piece of a private chat between a man (هو) and his girlfriend (هي), in Palestinian colloquial Arabic. Write down only what is worth remembering a year from now. Reply only with the JSON.
-Always worth it: a job or a study step, an interview or an appointment, illness, hospital or an operation of anyone, an allergy, a visit or a trip, a wedding, a birth or a death, a promise, a quarrel and how it ended, a decision, names of people and who they are, what he or she loves or cannot stand.
-Never worth it: greetings, good night, cooking and eating today, weather today, what they are doing right now, jokes, flirting.
-Many pieces have nothing: then the list is empty.
-"text": one short sentence in simple Palestinian Arabic, told about them from outside: start with "هو" when it is about him, "هي" when it is about her, "هم" when it happened between them. Never copy a line with "أنا" as it is; turn it around: "أنا مسافر" becomes "هو مسافر". Keep names, numbers and days exactly as written. Say only what is written.
-"who": he, she or both, the same as the first word. "lines": the numbers of only the lines that say it.`
+const monthSystem = `You read a piece of a private chat between a man (هو) and his girlfriend (هي), in Palestinian colloquial Arabic. Point at the lines that tell something worth remembering a year from now. Reply only with the JSON.
+Worth it: a job or a study step, an interview or an appointment, illness, hospital, an operation, an allergy, a visit or a trip, a wedding, a birth or a death, a promise, a quarrel and how it ended, a decision, who someone is, what he or she loves, fears or cannot stand.
+Not worth it: greetings, good night, questions, cooking and eating today, weather today, what they are doing right now, wishes, answers like "congratulations", jokes, flirting.
+Most lines are not worth it. Many pieces have none: then the list is empty. Point only at the line that tells it, not at the answer to it.`
 
-// Two pieces already done, so that it is clear what is wanted.
+// Pieces already done, so that it is clear what is wanted.
 var monthShown = []M{
 	{"role": "user", "content": "[2025-03-04]\n1 هو: مرحبا\n2 هي: أهلين، كيفك\n3 هو: تعبان شوي\n4 هو: أختي ولدت مبارح، جابت بنت وسموها ليان\n5 هي: يا عمري! مبروك\n6 هو: وأنا يوم الخميس عندي موعد عند دكتور الأسنان\n7 هي: لا تخاف\n8 هو: ههههه\n9 هي: أنا بخاف من الكلاب أكثر من الدكاترة، من وأنا صغيرة\n10 هو: شو طابخة\n11 هي: رز"},
-	{"role": "assistant", "content": `{"things":[{"who":"he","kind":"person","text":"هو أخته ولدت بنت وسموها ليان","lines":[4]},{"who":"he","kind":"date","text":"هو كان عنده موعد عند دكتور الأسنان يوم الخميس","lines":[6]},{"who":"she","kind":"fact","text":"هي بتخاف من الكلاب من وهي صغيرة","lines":[9]}]}`},
-	{"role": "user", "content": "[2025-03-06]\n1 هي: وينك\n2 هو: بالشغل\n3 هي: طيب\n4 هو: شو في\n5 هي: ولا إشي، اشتقتلك\n6 هو: وأنا\n7 هي: كلت؟\n8 هو: اه"},
-	{"role": "assistant", "content": `{"things":[]}`},
+	{"role": "assistant", "content": `{"lines":[{"n":4,"kind":"person"},{"n":6,"kind":"date"},{"n":9,"kind":"fact"}]}`},
+	{"role": "user", "content": "[2025-03-06]\n1 هي: وينك\n2 هو: بالشغل\n3 هي: طيب\n4 هو: شو في\n5 هي: ولا إشي، كنت بشرب شاي\n6 هو: صحتين\n7 هي: كلت؟\n8 هو: اه من شوي\n9 هي: تصبح على خير"},
+	{"role": "assistant", "content": `{"lines":[]}`},
+	{"role": "user", "content": "[2025-03-09]\n1 هي: مالك ساكت\n2 هو: زعلت لما ما رديتي علي مبارح\n3 هي: حقك علي، كنت نايمة\n4 هو: خلص ولا يهمك\n5 هي: شو تعشيت\n6 هو: بيض"},
+	{"role": "assistant", "content": `{"lines":[{"n":2,"kind":"quarrel"}]}`},
 }
+
+// Then each of them is asked about once more, alone. This is what keeps small talk out.
+const monthJudge = `One line from a private chat in Palestinian Arabic. Does it tell a real fact or event of someone's life that is still worth knowing a year from now: work, study, health, family, a date, a promise, a quarrel, a decision, a lasting like or fear? Greetings, wishes, questions, what is happening this minute, food and weather of today are "no". Answer with one word: yes or no.`
+
+var judgeShown = [][2]string{{"أختي ولدت مبارح، جابت بنت وسموها ليان", "yes"}, {"يا عمري! مبروك", "no"}, {"بالشغل، شو في", "no"}, {"يوم الخميس عندي موعد عند دكتور الأسنان", "yes"}, {"لابسة بيجاما وقاعدة عالكنباية", "no"}, {"أنا بخاف من الكلاب من وأنا صغيرة", "yes"}, {"دير بالك على حالك", "no"}, {"زعلت لما ما رديتي علي مبارح", "yes"}}
+
+func worth(t string) (float64, error) {
+	msgs := []M{{"role": "system", "content": monthJudge}}
+	for _, x := range judgeShown {
+		msgs = append(msgs, M{"role": "user", "content": x[0]}, M{"role": "assistant", "content": x[1]})
+	}
+	var o struct {
+		Choices []struct {
+			Logprobs struct {
+				Content []struct {
+					Top []struct {
+						Token   string
+						Logprob float64
+					} `json:"top_logprobs"`
+				}
+			}
+		}
+	}
+	body := M{"messages": append(msgs, M{"role": "user", "content": t}), "cache_prompt": true, "temperature": 0.0, "max_tokens": 1, "logprobs": true, "top_logprobs": 10, "chat_template_kwargs": M{"enable_thinking": false}}
+	if err := quietPost(mouthAt+"/v1/chat/completions", body, &o); err != nil || len(o.Choices) == 0 || len(o.Choices[0].Logprobs.Content) == 0 {
+		return 0, say("القارئ ما جاوب")
+	}
+	y, n := 0.0, 0.0
+	for _, x := range o.Choices[0].Logprobs.Content[0].Top {
+		switch strings.ToLower(strings.TrimSpace(x.Token)) {
+		case "yes":
+			y += math.Exp(x.Logprob)
+		case "no":
+			n += math.Exp(x.Logprob)
+		}
+	}
+	if y+n == 0 {
+		return 0, nil
+	}
+	return y / (y + n), nil
+}
+
+var monthSure = 0.5 // below it a line is not shown
 
 func (m *Month) piece(i int) (string, []Line) {
 	at := m.pieces()[i]
@@ -265,19 +311,6 @@ func (m *Month) piece(i int) (string, []Line) {
 	return o, l
 }
 
-// Whom it is about stands in its first word; a line he only copied is kept as what was said.
-func told(w, t string) (string, string) {
-	for _, x := range []struct{ word, who string }{{"هو", "he"}, {"هي", "she"}, {"هم", "both"}} {
-		if q, ok := strings.CutPrefix(t, x.word+":"); ok && x.who != "both" {
-			return x.who, x.word + " " + map[string]string{"he": "حكى", "she": "حكت"}[x.who] + ": «" + strings.TrimSpace(q) + "»"
-		}
-		if strings.HasPrefix(t, x.word+" ") {
-			return x.who, t
-		}
-	}
-	return w, t
-}
-
 func near(a, b string) bool {
 	x, y := map[string]bool{}, 0
 	for _, w := range strings.Fields(plain(a)) {
@@ -292,42 +325,47 @@ func near(a, b string) bool {
 	return len(f) > 0 && len(x) > 0 && float64(y) >= 0.75*float64(max(len(x), len(f)))
 }
 
+// What it finds is given back in their own words, never retold: so it can miss something, but it cannot make something up.
 func readPiece(text string, l []Line) ([]Point, error) {
 	var o struct {
 		Choices []struct{ Message struct{ Content string } }
 	}
-	one := M{"type": "object", "properties": M{"who": M{"type": "string", "enum": []string{"he", "she", "both"}}, "kind": M{"type": "string", "enum": []string{"date", "person", "promise", "quarrel", "fact", "happy", "other"}}, "text": M{"type": "string", "maxLength": 240}, "lines": M{"type": "array", "items": M{"type": "integer", "minimum": 1, "maximum": len(l)}, "minItems": 1, "maxItems": 4}}, "required": []string{"who", "kind", "text", "lines"}, "additionalProperties": false}
-	body := M{"messages": append(append([]M{{"role": "system", "content": monthSystem}}, monthShown...), M{"role": "user", "content": text}), "cache_prompt": true, "temperature": 0.0, "max_tokens": 900, "chat_template_kwargs": M{"enable_thinking": false},
-		"response_format": M{"type": "json_schema", "json_schema": M{"name": "month", "schema": M{"type": "object", "properties": M{"things": M{"type": "array", "items": one, "maxItems": 6}}, "required": []string{"things"}, "additionalProperties": false}}}}
+	one := M{"type": "object", "properties": M{"n": M{"type": "integer", "minimum": 1, "maximum": len(l)}, "kind": M{"type": "string", "enum": []string{"date", "person", "promise", "quarrel", "fact", "happy", "other"}}}, "required": []string{"n", "kind"}, "additionalProperties": false}
+	body := M{"messages": append(append([]M{{"role": "system", "content": monthSystem}}, monthShown...), M{"role": "user", "content": text}), "cache_prompt": true, "temperature": 0.0, "max_tokens": 400, "chat_template_kwargs": M{"enable_thinking": false},
+		"response_format": M{"type": "json_schema", "json_schema": M{"name": "month", "schema": M{"type": "object", "properties": M{"lines": M{"type": "array", "items": one, "maxItems": 12}}, "required": []string{"lines"}, "additionalProperties": false}}}}
 	if err := quietPost(mouthAt+"/v1/chat/completions", body, &o); err != nil || len(o.Choices) == 0 {
 		return nil, say("القارئ ما جاوب")
 	}
 	var x struct {
-		Things []struct {
-			Who, Kind, Text string
-			Lines           []int
+		Lines []struct {
+			N    int
+			Kind string
 		}
 	}
-	if json.Unmarshal([]byte(o.Choices[0].Message.Content), &x) != nil {
-		return nil, nil // cut in the middle: this piece gives nothing, and its talk is still there to be read
-	}
-	r := []Point{}
-	for _, t := range x.Things {
-		p := Point{Who: t.Who, Kind: t.Kind, Text: strings.TrimSpace(t.Text)}
-		seen := map[int]bool{}
-		for _, n := range t.Lines {
-			if n >= 1 && n <= len(l) && !seen[n] {
-				seen[n] = true
-				p.IDs = append(p.IDs, l[n-1].ID)
-				if p.At == 0 || l[n-1].At < p.At {
-					p.At = l[n-1].At
-				}
-			}
+	json.Unmarshal([]byte(o.Choices[0].Message.Content), &x)
+	r, seen := []Point{}, map[int]bool{}
+	for _, t := range x.Lines {
+		if t.N < 1 || t.N > len(l) || seen[t.N] {
+			continue
 		}
-		p.Who, p.Text = told(p.Who, p.Text)
-		if p.Text != "" && len(p.IDs) > 0 {
-			r = append(r, p)
+		seen[t.N] = true
+		a := l[t.N-1]
+		said := strings.Join(strings.Fields(a.Text), " ")
+		if len(strings.Fields(said)) < 2 || strings.HasSuffix(said, "؟") || strings.HasSuffix(said, "?") {
+			continue
 		}
+		sure, err := worth(said)
+		if err != nil {
+			return nil, err
+		}
+		if sure < monthSure {
+			continue
+		}
+		p := Point{Who: "she", Kind: t.Kind, At: a.At, IDs: []int64{a.ID}, Sure: sure, Text: "هي حكت «" + said + "»"}
+		if a.Mine == 1 {
+			p.Who, p.Text = "he", "هو حكى «"+said+"»"
+		}
+		r = append(r, p)
 	}
 	return r, nil
 }
@@ -408,6 +446,9 @@ func readMonth(name string) {
 }
 
 func init() {
+	if v, err := strconv.ParseFloat(os.Getenv("HOME_MONTH_SURE"), 64); err == nil {
+		monthSure = v
+	}
 	phoneMonth = func(name string, b []byte) error {
 		x := struct {
 			Messages []Line `json:"messages"`

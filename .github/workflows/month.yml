@@ -14,7 +14,7 @@ jobs:
           cd home && go build -ldflags "-H windowsgui" -o ../home.exe . && cd ..
           mkdir -p "h/أدوات" "h/الملفات الكبيرة"; curl -fsSL --retry 3 -o l.zip https://github.com/ggml-org/llama.cpp/releases/download/b13721/llama-b13721-bin-win-cpu-x64.zip; 7z x -bso0 -y l.zip -ollama; mv llama "h/أدوات/llama"
           curl -fsSL --retry 3 -o read.gguf https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf; mv read.gguf "h/الملفات الكبيرة/read.gguf"
-          pip install -q cryptography; export PYTHONIOENCODING=utf-8 PYTHONUTF8=1 HOME_ROOT="$PWD/h" HOME_TOKEN=tk; ./home.exe & sleep 5
+          pip install -q cryptography; export PYTHONIOENCODING=utf-8 PYTHONUTF8=1 HOME_ROOT="$PWD/h" HOME_TOKEN=tk HOME_MONTH_SURE=0; ./home.exe & sleep 5
           python - <<'P'
           import sys,json,time,os,base64,hmac,hashlib,urllib.request
           sys.path.insert(0,'tools'); from month_talk import month
@@ -27,7 +27,7 @@ jobs:
               time.sleep(5); o=do('all')['months']; v=o['list'][0]
               if v['state']!='reading': break
           print('READ',len(x['messages']),'messages',round(time.time()-t),'s',v,o['error']); m=do('month',month='2025-11'); txt={l['id']:l['text'] for l in x['messages']}; got=set()
-          for p in m['points']: got|=set(p['ids']); print('KEPT',p['who'],p['kind'],'|',p['text'],'| from:',[txt[i] for i in p['ids']])
+          for p in m['points']: got|=set(p['ids']); print('KEPT',round(p['sure'],3),p['who'],p['kind'],'|',p['text'],'| from:',[txt[i] for i in p['ids']])
           for i in want: print('WANT','ok ' if any(j in got for j in range(i-2,i+3)) else 'MISSED',txt[i])
           raise SystemExit(v['state']!='ready')
           P
