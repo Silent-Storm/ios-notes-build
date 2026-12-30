@@ -162,7 +162,7 @@ struct ChatView: View {
                                 Text(message.time, format: .dateTime.weekday(.wide).day().month())
                                     .font(.caption).foregroundStyle(.secondary).padding(.top, 10)
                             }
-                            if message.id == firstNew { Text("رسائل جديدة").font(.caption.bold()).foregroundStyle(Look.rose).frame(maxWidth: .infinity).padding(.vertical, 8).id("new") }
+                            if message.id == firstNew { Text("رسائل جديدة").font(.caption.bold()).foregroundStyle(Look.rose).frame(maxWidth: .infinity).padding(.vertical, 8) }
                             Bubble(message: message, quoted: chat.quoted(message.replyTo), last: endsGroup(i)) { id in
                                 withAnimation { proxy.scrollTo(id, anchor: .center) }
                             }
@@ -193,7 +193,7 @@ struct ChatView: View {
                     Task { for wait in [120, 500] { try? await Task.sleep(for: .milliseconds(wait)); if firstNew == nil { proxy.scrollTo("end", anchor: .bottom) } } } // pictures grow while they load
                     guard firstNew == nil, readTo > 0 else { readTo = chat.messages.last?.id ?? 0; return }
                     let new = chat.messages.filter { $0.id > readTo && !$0.mine }
-                    if new.count > 3 { firstNew = new.first?.id; Task { for wait in [200, 350, 500] { try? await Task.sleep(for: .milliseconds(wait)); proxy.scrollTo("new", anchor: .top) } } } // he begins where he stopped
+                    if new.count > 3 { firstNew = new.first?.id; Task { for wait in [200, 350, 500] { try? await Task.sleep(for: .milliseconds(wait)); if let id = firstNew { proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: 0.12)) } } } } // he begins where he stopped
                     readTo = chat.messages.last?.id ?? readTo
                 }
                 .onChange(of: chat.messages.last?.id) { _, id in if let id, UIApplication.shared.applicationState == .active { readTo = id } }
