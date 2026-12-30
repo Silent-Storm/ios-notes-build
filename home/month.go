@@ -287,7 +287,7 @@ func worth(t string) (float64, error) {
 	return y / (y + n), nil
 }
 
-var monthSure = 0.5 // below it a line is not shown
+var monthSure = 0.9 // below it a line is not shown
 
 func (m *Month) piece(i int) (string, []Line) {
 	at := m.pieces()[i]

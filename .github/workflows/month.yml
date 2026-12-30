@@ -14,12 +14,15 @@ jobs:
           cd home && go build -ldflags "-H windowsgui" -o ../home.exe . && cd ..
           mkdir -p "h/أدوات" "h/الملفات الكبيرة"; curl -fsSL --retry 3 -o l.zip https://github.com/ggml-org/llama.cpp/releases/download/b13721/llama-b13721-bin-win-cpu-x64.zip; 7z x -bso0 -y l.zip -ollama; mv llama "h/أدوات/llama"
           curl -fsSL --retry 3 -o read.gguf https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf; mv read.gguf "h/الملفات الكبيرة/read.gguf"
-          pip install -q cryptography; export PYTHONIOENCODING=utf-8 PYTHONUTF8=1 HOME_ROOT="$PWD/h" HOME_TOKEN=tk HOME_MONTH_SURE=0; ./home.exe & sleep 5
+          pip install -q cryptography; export PYTHONIOENCODING=utf-8 PYTHONUTF8=1 HOME_ROOT="$PWD/h" HOME_TOKEN=tk; ./home.exe & sleep 5
           python - <<'P'
           import sys,json,time,os,base64,hmac,hashlib,urllib.request
           sys.path.insert(0,'tools'); from month_talk import month
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           do=lambda a,**q: json.load(urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:47110/do/{a}?k=tk',data=json.dumps(q).encode(),headers={'X-Home':'1'})))
+          for sub,text,refs in [('her','لابسة كنزة حمرا وقاعدة عالبلكونة، بتضحك، وقت المغرب',[]),('her','سيلفي بالسيارة والدنيا شتا، لابسة جاكيت كحلي ولفحة بيج',[]),('her','واقفة قدام المراية بفستان طويل أخضر وشعرها مربوط',[]),('her','زعلانة شوي ومتكية عالشباك وماسكة كاسة شاي',[]),('her','بتطبخ بالمطبخ ولابسة مريول، والضو أصفر',[]),('her','لابسة هاد الفستان بهاي الغرفة وبتقرأ كتاب، والدنيا ليل',[]),('her','نفس اللبسة بس خلي لونها أزرق، وماشية بالحارة',[]),('her','من قريب، نعسانة، توها صاحية من النوم ببيجاما زهري',[]),('place','غرفة نوم صغيرة، تخت أبيض وبرداية خضرا وسجادة، ضو الصبح داخل من الشباك',[]),('wear','تنورة سودا طويلة مع بلوزة موف وكندرة بيضا',[])]:
+              t=time.time(); g=do('prompt',subject=sub,text=text,refs=[{'id':a_,'role':b_} for a_,b_ in refs]); print('ASK',text,refs and [b_ for _,b_ in refs]); print('  GOT',[(z['key'],z['en'],z['ar']) for z in g.get('got') or []],g.get('error'),round(time.time()-t,1)); print('  FULL',g.get('full')); pass
+              pass
           do('month_open',**{'pass':'only a test'}); k=base64.urlsafe_b64decode(json.load(open('h/ملفات البرنامج/state.json',encoding='utf8'))['phone']['key']+'='); x,want=month(); u='/month?m=2025-11'; t=str(int(time.time())); a='POST '+u; n=os.urandom(12)
           urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:47111'+u,data=n+AESGCM(k).encrypt(n,json.dumps(x).encode(),a.encode()),headers={'X-Home':t+'.'+hmac.new(k,(t+' '+a).encode(),hashlib.sha256).hexdigest()},method='POST')).read()
           t=time.time(); print(do('month_read',month='2025-11')); st=''
