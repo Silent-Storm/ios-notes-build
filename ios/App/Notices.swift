@@ -46,6 +46,12 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func cancelAll() { center.removeAllPendingNotificationRequests(); clearDelivered() }
+    /// Once a month, on the first evening: the month that ended waits for his eyes on the computer. Only when they are joined.
+    @MainActor func monthly() {
+        center.removePendingNotificationRequests(withIdentifiers: ["month"]); guard Home.shared.paired else { return }
+        let c = UNMutableNotificationContent(); c.title = "ملخص الشهر"; c.body = "خلص شهر. افتح التطبيق وإنت بالبيت، وراجع الملخص على الكمبيوتر."; c.sound = .default
+        center.add(UNNotificationRequest(identifier: "month", content: c, trigger: UNCalendarNotificationTrigger(dateMatching: DateComponents(day: 1, hour: 19), repeats: true)))
+    }
     func clearDelivered() { center.removeAllDeliveredNotifications() }
 
     // While the chat is open the message simply appears there.

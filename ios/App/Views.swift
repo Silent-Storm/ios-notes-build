@@ -31,7 +31,7 @@ struct RootView: View {
         }
         .overlay { if lock.closed || (scene != .active && Lock.wanted && call.state == .none) { LockView() } }
         .overlay { if Demo.page == "lock" { LockView() } else if Demo.page == "call" { CallView() } }
-        .task { await lock.open(); TouchWatch.start(); Home.shared.look() }
+        .task { await lock.open(); TouchWatch.start(); Home.shared.look(); Notices.shared.monthly() }
         .task { // left open and untouched
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15)); TouchWatch.start()
@@ -799,6 +799,7 @@ struct MemoriesView: View {
     @State private var search = ""
     @State private var editing: Memory?
     @State private var plans: [ChatModel.Plan] = []
+    @State private var recaps: [ChatModel.Recap] = []
     @State private var adding = false
     @State private var text = ""
 
@@ -833,6 +834,12 @@ struct MemoriesView: View {
                         }
                     } header: { Text("مواعيدك") } footer: { Text("لقطتها من حكيك. بتذكّرك فيها مرة، وبعدها بتسألك كيف مشي الحال.") }
                 }
+                let kept = recaps.filter { search.isEmpty || $0.text.localizedStandardContains(search) }
+                ForEach(Array(Set(kept.map(\.month))).sorted(by: >), id: \.self) { month in
+                    Section("ملخص \(HouseView.name(month))") {
+                        ForEach(kept.filter { $0.month == month }) { r in Text(r.text).swipeActions { Button("حذف", role: .destructive) { chat.dropRecap(r.id); recaps = chat.recaps() } } }
+                    }
+                }
                 ForEach(["شخصي", "تفضيل", "حدث", "موضوع", "كلمة"], id: \.self) { kind in
                     let list = shown.filter { !$0.waiting && $0.kind == kind }
                     if !list.isEmpty {
@@ -847,7 +854,7 @@ struct MemoriesView: View {
                 }
             }
             .overlay {
-                if shown.isEmpty {
+                if shown.isEmpty, recaps.isEmpty {
                     ContentUnavailableView(search.isEmpty ? "لسا ما بتعرف عنك إشي" : "ما في نتيجة", systemImage: "brain.head.profile",
                                            description: Text(search.isEmpty ? "بتتعلم من حكيك معها، أو أضف إشي بنفسك." : ""))
                 }
@@ -870,7 +877,7 @@ struct MemoriesView: View {
                 Button("إلغاء", role: .cancel) {}
             }
         }
-        .onAppear { chat.loadMemories(); plans = chat.plans() }
+        .onAppear { chat.loadMemories(); plans = chat.plans(); recaps = chat.recaps() }
     }
 
     private func title(_ kind: String) -> String {

@@ -522,6 +522,20 @@ final class ChatModel: ObservableObject {
         _ = try? mind.call("his_pics", ["list": l]); objectWillChange.send()
     }
     func hisPictures() -> [(file: String, about: String)] { ((try? mind.call("his_list"))?["list"] as? [JSON] ?? []).compactMap { r in (r["file"] as? String).map { ($0, r["about"] as? String ?? "") } } }
+    // A month read over on his computer.
+    struct Gone: Identifiable { let id: String; let count: Int; let until: Date }
+    struct Recap: Identifiable { let id: Int; let month: String, text: String }
+    func wholeMonths() -> [String] { ((try? mind.call("month_list"))?["months"] as? [JSON] ?? []).compactMap { $0["month"] as? String } }
+    func talk(of month: String) -> Data? { (try? mind.call("month_talk", ["month": month])).flatMap { try? JSONSerialization.data(withJSONObject: $0) } }
+    func take(month j: JSON) throws {
+        let r = try mind.call("month_apply", ["month": j["month"] ?? "", "items": j["items"] ?? [], "drop": j["drop"] ?? []])
+        if let n = r["refused"] as? Int, n > 0 { problem = "في سطر بالملخص فيه كلمة سر أو رقم بطاقة أو هوية، وما انحفظ." }
+        refresh(); objectWillChange.send()
+    }
+    func goneMonths() -> [Gone] { ((try? mind.call("month_list"))?["bin"] as? [JSON] ?? []).compactMap { r in guard let m = r["month"] as? String, let n = r["n"] as? Int, let g = r["gone"] as? Int else { return nil }; return Gone(id: m, count: n, until: Date(timeIntervalSince1970: Double(g) + 30 * 86400)) } }
+    func recaps() -> [Recap] { ((try? mind.call("month_list"))?["recap"] as? [JSON] ?? []).compactMap { r in guard let i = r["id"] as? Int, let m = r["month"] as? String, let t = r["text"] as? String else { return nil }; return Recap(id: i, month: m, text: t) } }
+    func dropRecap(_ id: Int) { _ = try? mind.call("recap_drop", ["id": id]) }
+    func bringBack(_ month: String) { guard (try? mind.call("month_undo", ["month": month])) != nil else { return }; Home.shared.bringBack(month); refresh() }
     func take(abouts l: [JSON]) { _ = try? mind.call("album_abouts", ["list": l]) }
     /// Pictures that came without a word under them: she looks at them when nothing else is going on, and what she saw goes back to the computer, where he may change it.
     private func lookAtNew() async {
@@ -1130,7 +1144,7 @@ final class ChatModel: ObservableObject {
         Home.shared.forgetWishes()
         change("clear_chat", [:])
         Media.tidy()
-        Notices.shared.cancelAll()
+        Notices.shared.cancelAll(); Notices.shared.monthly()
         syncPlans()
         refresh()
         Task { await sayHello() }
@@ -1141,7 +1155,7 @@ final class ChatModel: ObservableObject {
         Home.shared.forgetWishes()
         change("wipe", [:])
         Media.tidy()
-        Notices.shared.cancelAll()
+        Notices.shared.cancelAll(); Notices.shared.monthly()
         measures = []
         if let s = try? mind.call("settings") { readSettings(s) }
         loadStatuses()
@@ -1173,7 +1187,7 @@ final class ChatModel: ObservableObject {
             if let data = Data(base64Encoded: text) { try? data.write(to: Media.url(name), options: .atomic) }
         }
         countAlbum()
-        Notices.shared.cancelAll()
+        Notices.shared.cancelAll(); Notices.shared.monthly()
         loadMemories()
         if let s = try? mind.call("settings") { readSettings(s) }
         if let info = try? mind.call("tune_info") { readUpdate(info) }

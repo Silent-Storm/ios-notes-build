@@ -68,6 +68,7 @@ type State struct {
 	Phone    Phone             `json:"phone"`
 	Kaggle   Kaggle            `json:"kaggle"`
 	Job      Job               `json:"job"`
+	Months   Months            `json:"months"`
 	Exam     string            `json:"exam"`
 	Parts    []string          `json:"parts"` // big files offered to the phone
 	Release  int64             `json:"release"`
@@ -157,7 +158,7 @@ func main() {
 	if already(port) { // it is running: only its window is wanted
 		return
 	}
-	for _, d := range []string{"كتب " + who.Name, "كتب " + who.Name + "/مش جاهز", "العقول", "عالمها", "الصور", "صوري", "أدوات", "الملفات الكبيرة", "نسخ احتياطية", "ملفات البرنامج"} {
+	for _, d := range []string{"كتب " + who.Name, "كتب " + who.Name + "/مش جاهز", "العقول", "عالمها", "الصور", "صوري", "أدوات", "الملفات الكبيرة", "نسخ احتياطية", "ملفات البرنامج", "ملفات البرنامج/أشهر"} {
 		if err := os.MkdirAll(path(filepath.FromSlash(d)), 0o755); err != nil {
 			fatal("ما بقدر أكتب بهالمجلد. انقل البرنامج لمجلد على سطح المكتب أو الفلاشة وافتحه من هناك.")
 		}
@@ -305,7 +306,7 @@ func init() {
 		life, _ := os.ReadFile(path("مين هي.txt"))
 		return M{"who": who, "version": version, "books": bookList(), "brains": st.Brains, "talk": st.Talk, "send": st.Send, "words": st.Words, "fixed": fixedWords(), "profile": st.Profile,
 			"life": string(life), "life_in": st.LifeIn, "sections": st.Sections, "world": st.World, "cards": st.Cards, "pics": st.Pics, "wishes": st.Wishes, "mine": st.Mine, "prompts": st.Prompts, "tail": st.Tail, "eye": eyeView(), "auto": st.Auto, "disk": diskView(), "job": st.Job, "kaggle": M{"user": st.Kaggle.User, "on": st.Kaggle.Key != ""},
-			"phone": phoneView(), "exam": st.Exam, "tools": toolsView(), "options": options, "paint": paintView(), "root": root}, nil
+			"phone": phoneView(), "exam": st.Exam, "tools": toolsView(), "options": options, "paint": paintView(), "months": monthsView(), "root": root}, nil
 	}
 	acts["profile"] = func(q M, r *http.Request) (any, error) {
 		mu.Lock()

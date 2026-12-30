@@ -74,7 +74,7 @@
         return t;
     }
     // What was said long ago and fits what he says now, word for word. Everything they ever wrote is searched; only what is not on the page any more is brought.
-    string remembered(const string & text, long long from) {
+    string talked_of(const string & text, long long from) {
         if (guard() == 2 || trim(text).empty()) return "";
         string known; { auto q_ = stems(text); for (auto & w : stems("صوره صورتي صوري معي عندي بدي هسا اليوم رحت رايح اجيت شو كيف وين")) q_.erase(w); double top = 0; if (!q_.empty()) for (auto & x : setting("his_pics", json::array())) { const string a = x.value("about", ""); size_t n = 0; const auto has = stems(a); for (auto & w : q_) n += has.count(w); if (n && 2 * n >= q_.size() && (double) n > top) { top = (double) n; known = "# بتعرف من صوره: " + cut(calm(a), 160) + ".\n"; } } }
         static const std::set<string> light = stems("معي عندي بدي اشي ولا لسا يعني طيب ماشي تمام اه آه حبيبتي حبيبي والله هيك هون هناك وين بتتذكري فاكره تتذكري حكيتلك قلتلك قلت حكيت بحكي بعرف بتعرفي عملت اعمل بعمل صار يصير رح راح منيح حلو يوم مبارح امبارح بكرا");
@@ -100,6 +100,15 @@
             if (i + 1 < all.size() && all[i + 1].mine != all[i].mine && all[i + 1].at - all[i].at < 1800 && !barred(all[i + 1].text)) { part += string(all[i + 1].mine ? "، وهو حكى" : "، وهي حكت") + " «" + cut(all[i + 1].text, 90) + "»"; used.insert(i + 1); }
             o += "# بتتذكر من " + ago(today - local(all[i].at, off).daynum) + ": " + part + ".\n"; ++n; }
         return known + o;
+    }
+    // Then what he kept of the months he read over. One line at most, and only beside less than two that were said word for word.
+    string remembered(const string & text, long long from) {
+        string o = talked_of(text, from); if (guard() == 2 || trim(text).empty()) return o; size_t lines = 0; for (size_t i = 0; (i = o.find("# بتتذكر من ", i)) != string::npos; ++i) ++lines; if (lines > 1) return o;
+        static const std::set<string> light = stems("معي عندي بدي اشي ولا لسا يعني طيب ماشي تمام اه آه حبيبتي حبيبي والله هيك هون هناك وين بتتذكري فاكره تتذكري حكيتلك قلتلك قلت حكيت بحكي بعرف بتعرفي عملت اعمل بعمل صار يصير رح راح منيح حلو يوم مبارح امبارح بكرا هو هي شو كيف ليش كان كانت");
+        auto q = stems(text); for (auto & w : light) q.erase(w); if (q.empty()) return o;
+        double top = 0; json best; for (auto & r : run("SELECT text, at FROM recap ORDER BY at DESC")) { const auto has = stems(r["text"]); size_t n = 0; for (auto & w : q) n += has.count(w); const double v = (double) n / (double) q.size(); if (n && v > top && (v >= 0.5 || (n > 1 && v >= 0.34)) && close(r["text"], o) < 0.8) { top = v; best = r; } }
+        if (best.is_null()) return o;
+        return o + "# بتتذكر من " + ago(local(now, off).daynum - local(best["at"], off).daynum) + ": " + cut(calm(best["text"]), 220) + ".\n";
     }
     struct sheet { string text; bool special; json stops; };
     // hint: what is happening, when she writes first (a reminder she promised, a song she found). It is told as a fact, never as an order.

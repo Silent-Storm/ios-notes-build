@@ -100,14 +100,23 @@ jobs:
           ask() { curl -fsS -H 'X-Home: 1' -X POST "http://127.0.0.1:47110/$1&k=tk" "${@:2}"; echo; }
           python3 -c "import os;open('b.gguf','wb').write(b'GGUF'+b'x'*40+b'hers.brain 1\0'+os.urandom(23_000_000))"
           ask "up/brain?name=Yg" --data-binary @b.gguf; ask "up/pic?name=Yg" --data-binary @home/seed/face.png
-          ask "do/brain?x=1" -d '{"num":1,"send":true}'; ask "do/words?x=1" -d '{"list":"no","word":"تجربة"}'; ask "do/release?x=1" -d '{}'
+          ask "do/brain?x=1" -d '{"num":1,"send":true}'; ask "do/words?x=1" -d '{"list":"no","word":"تجربة"}'; ask "do/release?x=1" -d '{}'; ask "do/month_open?x=1" -d '{"pass":"only a test"}'
           LINK=$(ask "do/all?x=1" -d '{}' | python3 -c "import json,sys;d=json.load(sys.stdin);k=d['phone']['link'];print(k.split('?')[0]+'?h=127.0.0.1&'+k.split('&',1)[1])")
           ID=$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1); xcrun simctl terminate $ID com.silentstorm.room || true; xcrun simctl launch $ID com.silentstorm.room -demo house -pair "$LINK" -wish
           seen() { ask "do/all?x=1" -d '{}' | python3 -c "import json,sys;d=json.load(sys.stdin);p=d['phone'];w=d['wishes'] or [];print('PHONE',p['app'],p['brain'],p['got']==p['release'],p['left'],p['refused'],[(x['text'],x['state']) for x in w]);sys.exit(0 if $1 else 1)"; }
           for i in $(seq 1 60); do sleep 2; seen "p['got']==p['release'] and w and 'عقل 1' in p['refused']" && break; done; [ $i -lt 60 ] # this brain is only noise: the phone must refuse it and say so
           W=$(ask "do/all?x=1" -d '{}' | python3 -c "import json,sys;print(json.load(sys.stdin)['wishes'][0]['id'])"); P=$(ask "up/pic?name=Yg" --data-binary @home/seed/face.png | python3 -c "import json,sys;print(json.load(sys.stdin)['id'])")
           ask "do/wish?x=1" -d "{\"id\":\"$W\",\"pic\":\"$P\"}"; for i in $(seq 1 40); do sleep 2; seen "w[0]['state']=='sent'" && break; done
-          xcrun simctl io $ID screenshot screen-0home.png; pkill homeprog; [ $i -lt 40 ]
+          [ $i -lt 40 ]; month() { ask "do/all?x=1" -d '{}' | python3 -c "import json,sys;l=json.load(sys.stdin)['months']['list'];print('MONTH',l);sys.exit(0 if l and l[0]['state']=='$1' else 1)"; }
+          for i in $(seq 1 40); do sleep 2; month new && break; done; [ $i -lt 40 ]
+          python3 - <<'P'
+          import json,urllib.request
+          do=lambda a,**q: json.load(urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:47110/do/{a}?k=tk',data=json.dumps(q).encode(),headers={'X-Home':'1'})))
+          m=do('all')['months']['list'][0]['month']; x=do('month',month=m); print('TALK',[l['text'] for l in x['lines']]); assert any('حكي قديم' in l['text'] for l in x['lines'])
+          print(do('month_send',month=m,points=[{'who':'he','text':'هو نقل على بيت جديد','at':0}],drop=[l['id'] for l in x['lines']]))
+          P
+          for i in $(seq 1 40); do sleep 2; month done && break; done
+          sleep 3; xcrun simctl io $ID screenshot screen-0home.png; pkill homeprog; [ $i -lt 40 ]
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "simulator", path: "*.png", retention-days: 7, if-no-files-found: ignore }

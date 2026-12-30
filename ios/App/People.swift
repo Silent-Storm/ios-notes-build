@@ -148,6 +148,8 @@ struct HouseView: View {
     @State private var password = ""
     @State private var asking = false
     @State private var sure = false
+    @State private var gone: [ChatModel.Gone] = []
+    static func name(_ month: String) -> String { (try? Date("\(month)-15T12:00:00Z", strategy: .iso8601))?.formatted(.dateTime.locale(Locale(identifier: "ar_PS@numbers=latn")).month(.wide).year()) ?? month }
 
     var body: some View {
         List {
@@ -164,6 +166,11 @@ struct HouseView: View {
                 } else { Text("افتح «بيت \(Persona.name)» على الكمبيوتر، صفحة «التلفون»، وصوّر المربع بكاميرا الآيفون.").foregroundStyle(.secondary) }
                 if let p = home.problem { Text(p).font(.footnote).foregroundStyle(Look.rose) }
             } header: { Text("الكمبيوتر") } footer: { if home.last > 0 { Text("آخر تحديث: \(Date(timeIntervalSince1970: home.last).formatted(.dateTime.locale(Locale(identifier: "ar@numbers=latn")).weekday(.wide).day().month().hour().minute()))") } }
+            if !gone.isEmpty {
+                Section {
+                    ForEach(gone) { g in HStack { VStack(alignment: .leading, spacing: 2) { Text(Self.name(g.id)); Text("\(g.count) رسالة، لحد \(g.until.formatted(.dateTime.locale(Locale(identifier: "ar_PS@numbers=latn")).day().month()))").font(.footnote).foregroundStyle(.secondary) }; Spacer(); Button("رجّعها") { chat.bringBack(g.id); gone = chat.goneMonths() }.buttonStyle(.bordered) } }
+                } header: { Text("محادثات حذفتها") } footer: { Text("بتضل هون 30 يوم، وبعدها بتروح نهائي.") }
+            }
             Section {
                 LabeledContent("عقلها", value: store.ownNumber > 0 && store.talk == store.ownFile ? "رقم \(store.ownNumber)، من كتبك" : "القديم، لحد ما يوصل عقلها")
                 if let r = store.refused { Text(r).font(.footnote).foregroundStyle(Look.rose) }
@@ -177,7 +184,7 @@ struct HouseView: View {
             if let problem = parts.problem { Section { Text(problem).font(.footnote).foregroundStyle(.red) } }
         }
         .navigationTitle("بيتها").navigationBarTitleDisplayMode(.inline)
-        .onAppear { home.look() }
+        .onAppear { home.look(); gone = chat.goneMonths() }.onChange(of: home.doing) { _, _ in gone = chat.goneMonths() }
         .fileImporter(isPresented: $picking, allowedContentTypes: [UTType(filenameExtension: "gguf") ?? .data, .data]) { if case .success(let u) = $0 { store.importModel(from: u) } }
         .alert("كلمة سر للنسخة", isPresented: $asking) { SecureField("كلمة السر", text: $password); Button("ابعت") { if password.count >= 6 { home.backup(password: password) } else { home.problem = "لازم 6 خانات أو أكثر." } }; Button("إلغاء", role: .cancel) {} } message: { Text("احفظها عندك. بدونها ما حدا بيفتح النسخة.") }
         .confirmationDialog("بينفصل عن الكمبيوتر. ما بينمسح إشي من التلفون.", isPresented: $sure, titleVisibility: .visible) { Button("افصل", role: .destructive) { home.forget() } }

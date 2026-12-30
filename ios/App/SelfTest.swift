@@ -196,7 +196,10 @@ enum Demo {
         ChatModel.shared.take("profile", ["bio": "بين الكتب والقهوة", "work": "مكتبة صغيرة", "city": "قريب من البحر", "birthday": "2001-03-09", "music": "هادية بالليل"])
         ChatModel.shared.loadStatuses()
         if let a = CommandLine.arguments.firstIndex(of: "-pair"), a + 1 < CommandLine.arguments.count, let u = URL(string: CommandLine.arguments[a + 1]) { Home.shared.pair(u); Home.shared.justPaired = false; Home.shared.update() }
-        if CommandLine.arguments.contains("-wish") { Home.shared.wish("بالبلكونة بالكنزة الخضرا") }
+        if CommandLine.arguments.contains("-wish") { Home.shared.wish("بالبلكونة بالكنزة الخضرا")
+            let old = Int(Date().timeIntervalSince1970) - 40 * 86400; _ = try? mind.call("said", ["kind": "chat", "parts": (0..<6).map { ["text": "حكي قديم \($0)", "at": old + $0 * 60] as JSON }])
+            Task { for _ in 0..<60 { try? await Task.sleep(for: .seconds(3)); if Home.shared.waiting.contains("ملخص الشهر") { Home.shared.update() } else { Home.shared.look() } } }
+        }
         if page == "help" { ChatModel.shared.showHelp = true }
         if page == "hint" { ChatModel.shared.hint = Hint(text: "الصورة بتوصل بعدين.") }
         ChatModel.shared.refresh()

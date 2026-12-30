@@ -47,9 +47,10 @@ type item struct {
 	data []byte
 }
 
-func key() []byte { b, _ := base64.RawURLEncoding.DecodeString(st.Phone.Key); return b }
-func gcm() cipher.AEAD {
-	b, _ := aes.NewCipher(key())
+func key() []byte      { b, _ := base64.RawURLEncoding.DecodeString(st.Phone.Key); return b }
+func gcm() cipher.AEAD { return gcmOf(key()) }
+func gcmOf(k []byte) cipher.AEAD {
+	b, _ := aes.NewCipher(k)
 	g, _ := cipher.NewGCM(b)
 	return g
 }
@@ -169,6 +170,7 @@ func pack() ([]item, error) {
 			}
 		}
 	}
+	o = append(o, monthItems()...) // only while it is open with his password
 	return o, nil
 }
 
@@ -260,6 +262,8 @@ func servePhone() {
 			Seen    []struct{ File, About string } `json:"seen"`
 			Took    []string                       `json:"took"`
 			Given   []string                       `json:"given"`
+			Months  map[string]string              `json:"months"`
+			Back    []string                       `json:"back"`
 		}
 		json.Unmarshal(t, &x)
 		mu.Lock()
@@ -286,9 +290,30 @@ func servePhone() {
 				}
 			}
 		}
-		o, _ := json.Marshal(wishesFrom(list, x.Took, x.Given))
+		monthsTaken(x.Months)
+		for _, m := range x.Back { // he brought its talk back on the phone: the month begins again
+			if v := st.Months.List[m]; v != nil && v.State == "done" {
+				os.Remove(monthFile(m))
+				delete(st.Months.List, m)
+			}
+		}
+		back := wishesFrom(list, x.Took, x.Given)
+		back["months"] = monthsHave()
+		o, _ := json.Marshal(back)
 		save()
 		w.Write(box(o, about))
+	}))
+	mux.HandleFunc("POST /month", open(func(w http.ResponseWriter, r *http.Request, about string) {
+		b, _ := io.ReadAll(io.LimitReader(r.Body, 40<<20))
+		t, err := unbox(b, about)
+		if err == nil {
+			err = phoneMonth(r.URL.Query().Get("m"), t)
+		}
+		if err != nil {
+			http.Error(w, "", 404)
+			return
+		}
+		w.Write(box([]byte("{}"), about))
 	}))
 	mux.HandleFunc("POST /backup", open(func(w http.ResponseWriter, r *http.Request, about string) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 20<<20))

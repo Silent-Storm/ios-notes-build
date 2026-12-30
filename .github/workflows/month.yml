@@ -1,0 +1,33 @@
+name: month
+on: { workflow_dispatch: {} }
+permissions: { contents: read }
+jobs:
+  month:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", cache: false }
+      - shell: bash
+        run: |
+          cd home && go build -ldflags "-H windowsgui" -o ../home.exe . && cd ..
+          mkdir -p "h/أدوات" "h/الملفات الكبيرة"; curl -fsSL --retry 3 -o l.zip https://github.com/ggml-org/llama.cpp/releases/download/b13721/llama-b13721-bin-win-cpu-x64.zip; unzip -q l.zip -d "h/أدوات/llama"
+          curl -fsSL --retry 3 -o "h/الملفات الكبيرة/read.gguf" https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf
+          pip install -q cryptography; export PYTHONIOENCODING=utf-8 PYTHONUTF8=1 HOME_ROOT="$PWD/h" HOME_TOKEN=tk; ./home.exe & sleep 5
+          python - <<'P'
+          import sys,json,time,os,base64,hmac,hashlib,urllib.request
+          sys.path.insert(0,'tools'); from month_talk import month
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          do=lambda a,**q: json.load(urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:47110/do/{a}?k=tk',data=json.dumps(q).encode(),headers={'X-Home':'1'})))
+          do('month_open',**{'pass':'only a test'}); k=base64.urlsafe_b64decode(json.load(open('h/ملفات البرنامج/state.json',encoding='utf8'))['phone']['key']+'='); x,want=month(); u='/month?m=2025-11'; t=str(int(time.time())); a='POST '+u; n=os.urandom(12)
+          urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:47111'+u,data=n+AESGCM(k).encrypt(n,json.dumps(x).encode(),a.encode()),headers={'X-Home':t+'.'+hmac.new(k,(t+' '+a).encode(),hashlib.sha256).hexdigest()},method='POST')).read()
+          t=time.time(); print(do('month_read',month='2025-11')); st=''
+          while time.time()-t<3600:
+              time.sleep(5); o=do('all')['months']; v=o['list'][0]
+              if v['state']!='reading': break
+          print('READ',len(x['messages']),'messages',round(time.time()-t),'s',v,o['error']); m=do('month',month='2025-11'); txt={l['id']:l['text'] for l in x['messages']}; got=set()
+          for p in m['points']: got|=set(p['ids']); print('KEPT',p['who'],p['kind'],'|',p['text'],'| from:',[txt[i] for i in p['ids']])
+          for i in want: print('WANT','ok ' if any(j in got for j in range(i-2,i+3)) else 'MISSED',txt[i])
+          raise SystemExit(v['state']!='ready')
+          P

@@ -291,7 +291,10 @@ string ago(long long days) {
     if (days == 2) return "قبل يومين";
     if (days < 7) return "قبل " + std::to_string(days) + " أيام";
     if (days < 14) return "قبل أسبوع";
+    if (days < 21) return "قبل أسبوعين";
     if (days < 60) return "قبل " + std::to_string(days / 7) + " أسابيع";
+    if (days < 90) return "قبل شهرين";
+    if (days >= 330) return "قبل شهور كثيرة";
     return "قبل " + std::to_string(days / 30) + " شهور";
 }
 
@@ -432,6 +435,9 @@ struct room_mind {
                  " updated INTEGER NOT NULL, asked INTEGER NOT NULL DEFAULT 0, replaces INTEGER)",
                  "CREATE TABLE IF NOT EXISTS setting(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
                  // How much she likes each thing she shares; it moves with his reactions.
+                 // What he kept of a month after reading it over, and what he took away; that stays thirty days, in case he changes his mind.
+                 "CREATE TABLE IF NOT EXISTS recap(id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)",
+                 "CREATE TABLE IF NOT EXISTS bin(id INTEGER PRIMARY KEY, month TEXT NOT NULL, gone INTEGER NOT NULL, file TEXT, line TEXT NOT NULL)",
                  "CREATE TABLE IF NOT EXISTS life(id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)",
                  "CREATE TABLE IF NOT EXISTS album(id INTEGER PRIMARY KEY AUTOINCREMENT, file TEXT NOT NULL, about TEXT NOT NULL, tag TEXT NOT NULL, made INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)",
                  // What is coming up for him: caught from the talk, reminded of once, asked about afterwards.
@@ -707,9 +713,36 @@ struct room_mind {
     // What stays with her between two messages: what she feels, why, and what is on her mind about him. It is written after a talk
     // from the talk itself, read before every answer, and fades only when something else happens or days pass.
     json heart() { return setting("heart", {{"feels", ""}, {"why", ""}, {"mind", ""}, {"at", 0}}); }
-    int days_together() { auto r = run("SELECT count(DISTINCT (at+?)/86400) n FROM message WHERE mine=1 AND at<=?", {off, now}); return r[0]["n"].get<int>(); }
+    int days_together() { auto r = run("SELECT count(DISTINCT (at+?)/86400) n FROM message WHERE mine=1 AND at<=?", {off, now}); return r[0]["n"].get<int>() + setting("gone", json::object()).value("days", 0); }
+    json month_apply(const json & q) { // his decision about one month: what stays in words, and which messages leave
+        const string month = q.at("month"); if (month.size() != 7) throw bad("month");
+        int kept = 0, moved = 0, refused = 0; run("BEGIN IMMEDIATE");
+        try {
+            const auto start = run("SELECT CAST(strftime('%s', ?||'-15') AS INTEGER) a", {month})[0]["a"]; run("DELETE FROM recap WHERE month=?", {month});
+            for (auto & x : q.value("items", json::array())) { const string t = cut(calm(x.value("text", "")), 400), w = x.value("who", "both"); if (t.empty()) continue; if (forbidden(t)) { ++refused; continue; } run("INSERT INTO recap(month,who,text,at) VALUES(?,?,?,?)", {month, w, t, x.contains("at") && x["at"].is_number() && x["at"].get<long long>() > 0 ? x["at"] : start}); ++kept; }
+            const int days = days_together(); long long his = 0;
+            for (auto & d : q.value("drop", json::array())) {
+                auto rows = run("SELECT id, mine, text, at, kind, note, reply_to, media, file, extra, edited, reaction, seen, learned FROM message WHERE id=? AND kind!='later' AND strftime('%Y-%m', at+?, 'unixepoch')=?", {d, off, month}); if (rows.empty()) continue;
+                const json & m = rows[0]; run("INSERT OR REPLACE INTO bin(id,month,gone,file,line) VALUES(?,?,?,?,?)", {m["id"], month, now, m["file"], m.dump()}); run("DELETE FROM message WHERE id=?", {d}); run("UPDATE plan SET src=NULL WHERE src=?", {d}); ++moved; his += m["mine"] == 1;
+            }
+            if (moved) { json g = setting("gone", json::object()); g["days"] = g.value("days", 0) + days - days_together(); g["n"] = g.value("n", 0LL) + his; const auto a = run("SELECT min(json_extract(line,'$.at')) a FROM bin")[0]["a"]; if (a.is_number()) g["since"] = std::min(g.value("since", now), a.get<long long>()); set("gone", g); }
+            run("COMMIT");
+        } catch (...) { run("ROLLBACK"); throw; }
+        return {{"kept", kept}, {"dropped", moved}, {"refused", refused}};
+    }
+    json month_undo(const string & month) {
+        int n = 0; long long his = 0; const int days = days_together(); run("BEGIN IMMEDIATE");
+        try {
+            for (auto & b : run("SELECT line FROM bin WHERE month=? ORDER BY id", {month})) { const json m = json::parse(b["line"].get<string>());
+                run("INSERT OR IGNORE INTO message(id,mine,text,at,kind,note,reply_to,media,file,extra,edited,reaction,seen,learned) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", {m["id"], m["mine"], m["text"], m["at"], m["kind"], m["note"], m["reply_to"], m["media"], m["file"], m["extra"], m["edited"], m["reaction"], m["seen"], m["learned"]}); ++n; his += m["mine"] == 1; }
+            run("DELETE FROM bin WHERE month=?", {month});
+            if (n) { json g = setting("gone", json::object()); g["days"] = std::max(0, g.value("days", 0) - (days_together() - days)); g["n"] = std::max(0LL, g.value("n", 0LL) - his); set("gone", g); }
+            run("COMMIT");
+        } catch (...) { run("ROLLBACK"); throw; }
+        return {{"back", n}};
+    }
     // Closeness only grows with days and talk; it is never announced.
-    int closeness() { const int d = days_together(); const long long n = run("SELECT count(*) n FROM message WHERE mine=1")[0]["n"].get<long long>(); return d >= 30 && n >= 600 ? 3 : d >= 7 && n >= 150 ? 2 : 1; }
+    int closeness() { const int d = days_together(); const long long n = run("SELECT count(*) n FROM message WHERE mine=1")[0]["n"].get<long long>() + setting("gone", json::object()).value("n", 0LL); return d >= 30 && n >= 600 ? 3 : d >= 7 && n >= 150 ? 2 : 1; }
     string closeness_line() {
         const int c = closeness();
         return c == 3 ? "إنتو سوا من زمان: بتفهميه من كلمة، وعندكم مزح وكلام ما بيفهمه غيركم.\n" : c == 2 ? "صرتي مرتاحة معه وبتمزحي على راحتك، وبتتذكري أشياءه الصغيرة.\n" : "إنتو بأول حبكم: بتستحي منه مرات، وبدك تعرفي عنه أكثر.\n";
@@ -2726,7 +2759,7 @@ struct room_mind {
         if (cmd == "album_abouts") { json his = setting("his_pics", json::array()); for (auto & h : his) for (auto & x : q.at("list")) if (h["file"] == x.at("file") && !x.value("about", "").empty()) h["about"] = x["about"]; if (!his.empty()) set("his_pics", his); for (auto & x : q.at("list")) { const string a = x.value("about", ""); if (a.empty()) continue; run("UPDATE album SET about=? WHERE file=?", {a, x.at("file")}); for (auto & r : run("SELECT id FROM message WHERE file=?", {x["file"]})) tell_about(r["id"], [&](json & y) { y["about"] = a; }); } return json::object(); }
         if (cmd == "album_blank") { json o = run("SELECT file FROM album WHERE coalesce(about,'')='' ORDER BY id LIMIT 40"); for (auto & x : setting("his_pics", json::array())) if (x.value("about", "").empty()) o.push_back({{"file", x["file"]}}); return {{"files", o}}; }
         if (cmd == "moments") {
-            auto first = run("SELECT min(at) a, count(*) n FROM message WHERE at<=?", {now});
+            auto first = run("SELECT min(at) a, count(*) n FROM message WHERE at<=?", {now}); { const json g = setting("gone", json::object()); if (g.contains("since") && (first[0]["a"].is_null() || g["since"] < first[0]["a"])) first[0]["a"] = g["since"]; }
             return {{"moments", run("SELECT id, text, created FROM memory WHERE kind='لحظة' AND status='kept' ORDER BY id DESC")}, {"since", first[0]["a"]}, {"days", days_together()}, {"messages", first[0]["n"]},
                     {"loved", run("SELECT id, mine, text, at FROM message WHERE reaction IN('❤️','❤','😍','🥰','😘','💕','💖','💗','💋') AND text!='' ORDER BY id DESC LIMIT 60")}, {"feels", heart()["feels"]}};
         }
@@ -2803,7 +2836,7 @@ struct room_mind {
             return json::object();
         }
         if (cmd == "gallery") return {{"messages", run("SELECT * FROM message WHERE at<=? AND media IN('voice','photo') AND file IS NOT NULL ORDER BY at DESC, id DESC", {now})}};
-        if (cmd == "files") return {{"files", run("SELECT file FROM message WHERE file IS NOT NULL UNION SELECT file FROM status WHERE file IS NOT NULL UNION SELECT json_extract(extra,'$.preview') FROM status WHERE json_extract(extra,'$.preview') IS NOT NULL UNION SELECT file FROM album UNION SELECT json_extract(j.value,'$.file') FROM setting, json_each(setting.value) j WHERE setting.key='his_pics' UNION SELECT json_extract(extra,'$.preview') FROM message WHERE media='link' AND json_extract(extra,'$.preview') IS NOT NULL UNION SELECT j.value FROM message m, json_each(m.extra, '$.more') j WHERE m.media='link' AND m.extra LIKE '%\"more\"%'")}};
+        if (cmd == "files") return {{"files", run("SELECT file FROM message WHERE file IS NOT NULL UNION SELECT file FROM status WHERE file IS NOT NULL UNION SELECT json_extract(extra,'$.preview') FROM status WHERE json_extract(extra,'$.preview') IS NOT NULL UNION SELECT file FROM album UNION SELECT file FROM bin WHERE file IS NOT NULL UNION SELECT json_extract(j.value,'$.file') FROM setting, json_each(setting.value) j WHERE setting.key='his_pics' UNION SELECT json_extract(extra,'$.preview') FROM message WHERE media='link' AND json_extract(extra,'$.preview') IS NOT NULL UNION SELECT j.value FROM message m, json_each(m.extra, '$.more') j WHERE m.media='link' AND m.extra LIKE '%\"more\"%'")}};
         if (cmd == "base") { set_base(q); return json::object(); }
         if (cmd == "tune") return set_tune(q.at("update"));
         if (cmd == "tune_info") return tune_info();
@@ -2885,7 +2918,20 @@ struct room_mind {
         if (cmd == "photo_ready") return photo_ready(q.at("output"), q.value("text", ""));
         if (cmd == "share") return share_task(q.value("text", ""));
         if (cmd == "shared") return shared_task(q.at("found"), q.value("interest", ""), q.value("asked", false));
-        if (cmd == "clear_chat") { run("DELETE FROM message"); run("UPDATE plan SET src=NULL"); run("DELETE FROM setting WHERE key IN('plan_note','ask_hour','heart','heart_upto','situation','talk_from','call_from','react_note','edit_note','last_search')"); feel("عادي"); return sync_plans(); }
+        // ---- a month looked over on his computer ----
+        if (cmd == "month_list") { // whole months only, never the one still being lived
+            run("DELETE FROM bin WHERE gone<?", {now - 30 * 86400});
+            return {{"months", run("SELECT strftime('%Y-%m', at+?, 'unixepoch') month, count(*) n FROM message WHERE kind!='later' AND coalesce(note,'')!='other' AND at<=? GROUP BY 1 HAVING month<strftime('%Y-%m', ?, 'unixepoch') ORDER BY 1", {off, now, now + off})},
+                    {"bin", run("SELECT month, count(*) n, max(gone) gone FROM bin GROUP BY month ORDER BY month")}, {"recap", run("SELECT id, month, who, text FROM recap ORDER BY month DESC, id")}};
+        }
+        if (cmd == "month_talk") {
+            json o = json::array(); for (auto & r : run("SELECT id, mine, text, at, media, extra FROM message WHERE kind!='later' AND coalesce(note,'')!='other' AND at<=? AND strftime('%Y-%m', at+?, 'unixepoch')=? ORDER BY at, id", {now, off, q.at("month")})) { r["reply_to"] = nullptr; o.push_back({{"id", r["id"]}, {"mine", r["mine"]}, {"at", r["at"]}, {"text", r["media"] == "call" ? string("(مكالمة)") : on_page(r)}}); }
+            return {{"messages", o}, {"off", off}};
+        }
+        if (cmd == "month_apply") return month_apply(q);
+        if (cmd == "month_undo") return month_undo(q.at("month"));
+        if (cmd == "recap_drop") { run("DELETE FROM recap WHERE id=?", {q.at("id")}); return json::object(); }
+        if (cmd == "clear_chat") { run("DELETE FROM message"); run("DELETE FROM bin"); run("UPDATE plan SET src=NULL"); run("DELETE FROM setting WHERE key IN('plan_note','ask_hour','heart','heart_upto','situation','talk_from','call_from','react_note','edit_note','last_search','gone')"); feel("عادي"); return sync_plans(); }
         if (cmd == "plans") return {{"plans", run("SELECT id, what, doing, wake, at, timed, soft FROM plan WHERE state='open' AND hers=0 AND (at IS NULL OR at>?) ORDER BY at IS NULL, at", {now - 43200})}};
         if (cmd == "plan_drop") { const json gone = unplan(q.at("id")); run("DELETE FROM plan WHERE id=?", {q["id"]}); return {{"dropped", gone}}; }
         if (cmd == "plans_sync") return sync_plans();
@@ -2930,7 +2976,7 @@ struct room_mind {
         if (cmd == "export")
             return {{"backup", {{"format", app_id}, {"version", 2}, {"made", now},
                                 {"messages", run("SELECT id, mine, text, at, kind, note, reply_to, media, file, extra, edited, reaction, seen, learned FROM message WHERE at<=? ORDER BY id", {now})},
-                                {"memories", run("SELECT * FROM memory ORDER BY id")}, {"settings", run("SELECT * FROM setting WHERE key NOT IN('page','situation','trial','draft','last_thought')")}, {"tastes", run("SELECT * FROM taste ORDER BY name")}, {"life", run("SELECT subject, text, at FROM life ORDER BY id")}, {"album", run("SELECT file, about, tag, made, used, wear FROM album ORDER BY id")}, {"plans", run("SELECT what,doing,wake,at,timed,soft,hers,made,asked_hour,told,state FROM plan ORDER BY id")}, {"statuses", run("SELECT mine,kind,text,file,extra,why,at,gone,seen,said FROM status ORDER BY id")}}}};
+                                {"memories", run("SELECT * FROM memory ORDER BY id")}, {"settings", run("SELECT * FROM setting WHERE key NOT IN('page','situation','trial','draft','last_thought')")}, {"tastes", run("SELECT * FROM taste ORDER BY name")}, {"life", run("SELECT subject, text, at FROM life ORDER BY id")}, {"recap", run("SELECT month, who, text, at FROM recap ORDER BY id")}, {"bin", run("SELECT id, month, gone, file, line FROM bin ORDER BY id")}, {"album", run("SELECT file, about, tag, made, used, wear FROM album ORDER BY id")}, {"plans", run("SELECT what,doing,wake,at,timed,soft,hers,made,asked_hour,told,state FROM plan ORDER BY id")}, {"statuses", run("SELECT mine,kind,text,file,extra,why,at,gone,seen,said FROM status ORDER BY id")}}}};
         if (cmd == "import") {
             const json & b = q.at("backup");
             if (b.value("format", "") != app_id || b.value("version", 0) < 1 || b.value("version", 0) > 2) throw bad("unknown backup");
@@ -2945,6 +2991,8 @@ struct room_mind {
                 for (auto & m : b.at("messages")) run("UPDATE message SET reaction=?, seen=? WHERE id=?", {m.value("reaction", json(nullptr)), m.value("seen", 1), m.at("id")});
                 if (b.contains("life")) { run("DELETE FROM life"); for (auto & x : b["life"]) run("INSERT INTO life(subject,text,at) VALUES(?,?,?)", {x.at("subject"), x.at("text"), x.at("at")}); }
                 if (b.contains("album")) { run("DELETE FROM album"); for (auto & x : b["album"]) run("INSERT INTO album(file,about,tag,made,used,wear) VALUES(?,?,?,?,?,?)", {x.at("file"), x.at("about"), x.at("tag"), x.at("made"), x.at("used"), x.value("wear", json(nullptr))}); }
+                run("DELETE FROM recap"); for (auto & x : b.value("recap", json::array())) run("INSERT INTO recap(month,who,text,at) VALUES(?,?,?,?)", {x.at("month"), x.at("who"), x.at("text"), x.at("at")});
+                run("DELETE FROM bin"); for (auto & x : b.value("bin", json::array())) run("INSERT INTO bin(id,month,gone,file,line) VALUES(?,?,?,?,?)", {x.at("id"), x.at("month"), x.at("gone"), x.at("file"), x.at("line")});
                 run("DELETE FROM plan"); run("DELETE FROM status");
                 for (auto & x : b.value("plans", json::array())) run("INSERT INTO plan(what,doing,wake,at,timed,soft,hers,made,asked_hour,told,state) VALUES(?,?,?,?,?,?,?,?,?,?,?)", {x.at("what"), x.at("doing"), x.at("wake"), x.at("at"), x.at("timed"), x.at("soft"), x.at("hers"), x.at("made"), x.at("asked_hour"), x.at("told"), x.at("state")});
                 for (auto & x : b.value("statuses", json::array())) run("INSERT INTO status(mine,kind,text,file,extra,why,at,gone,seen,said) VALUES(?,?,?,?,?,?,?,?,?,?)", {x.at("mine"), x.at("kind"), x.at("text"), x.at("file"), x.at("extra"), x.at("why"), x.at("at"), x.at("gone"), x.at("seen"), x.at("said")});
@@ -2962,7 +3010,7 @@ struct room_mind {
             return {{"messages", b["messages"].size()}, {"memories", b["memories"].size()}};
         }
         if (cmd == "wipe") {
-            for (auto t : {"message", "memory", "taste", "life", "album", "plan", "status"}) run(string("DELETE FROM ") + t);
+            for (auto t : {"message", "memory", "taste", "life", "album", "plan", "status", "recap", "bin"}) run(string("DELETE FROM ") + t);
             run("DELETE FROM setting WHERE key NOT IN('tune','trial')"); // the update file is about her, not about him
             fill_taste();
             run("PRAGMA wal_checkpoint(TRUNCATE)");

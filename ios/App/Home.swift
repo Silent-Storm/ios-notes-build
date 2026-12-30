@@ -54,10 +54,10 @@ final class Home: ObservableObject {
         guard !list.isEmpty else { problem = "الكمبيوتر مش على شبكة البيت."; return }
         SecItemDelete(Self.query()); try? FileManager.default.removeItem(at: Self.keyFile)
         if SecItemAdd(Self.query([kSecValueData: d, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]), nil) != errSecSuccess { try? d.write(to: Self.keyFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
-        hosts = list.map { "\($0):\(port)" }; paired = true; problem = nil; justPaired = true
+        hosts = list.map { "\($0):\(port)" }; paired = true; problem = nil; justPaired = true; Notices.shared.monthly()
         look()
     }
-    func forget() { stop(); SecItemDelete(Self.query()); try? FileManager.default.removeItem(at: Self.keyFile); hosts = []; paired = false; waiting = []; news = nil }
+    func forget() { stop(); SecItemDelete(Self.query()); try? FileManager.default.removeItem(at: Self.keyFile); hosts = []; paired = false; waiting = []; news = nil; Notices.shared.monthly() }
 
     /// Never anything outside the house.
     nonisolated static func local(_ ip: String) -> Bool {
@@ -116,6 +116,7 @@ final class Home: ObservableObject {
                 let p = new.filter { ["picture", "mine"].contains($0.kind) }.count; if p > 0 { w.append(p == 1 ? "صورة" : p == 2 ? "صورتين" : p < 11 ? "\(p) صور" : "\(p) صورة") }
                 if new.contains(where: { $0.kind == "part" }) { w.append("ملفات كبيرة") }
                 if new.contains(where: { ["profile", "face", "words", "album"].contains($0.kind) }) { w.append("تغييرات صغيرة") }
+                if new.contains(where: { $0.kind == "month" }) { w.append("ملخص الشهر") }
                 waiting = w
                 await tell()
                 if !(wishes.isEmpty && took.isEmpty) { wait() }
@@ -133,7 +134,7 @@ final class Home: ObservableObject {
             defer { UIApplication.shared.isIdleTimerDisabled = false; doing = nil; work = nil }
             do {
                 let n = try JSONDecoder().decode(News.self, from: await ask("/m")); news = n; far = false
-                let order = ["profile", "words", "face", "picture", "mine", "album", "part", "brain"]
+                let order = ["profile", "words", "face", "picture", "mine", "album", "month", "part", "brain"]
                 let new = (n.items ?? []).filter(missing).sorted { (order.firstIndex(of: $0.kind) ?? 9) < (order.firstIndex(of: $1.kind) ?? 9) }
                 let need = new.map(\.size).reduce(0, +), free = (try? Self.folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
                 guard free > need + 700_000_000 else { throw MindError(errorDescription: "المساحة ما بتكفي. لازم يكون فاضي \(Device.gigabytes(UInt64(need + 700_000_000))).") }
@@ -145,7 +146,7 @@ final class Home: ObservableObject {
     }
 
     private func bring(_ x: Item) async throws {
-        doing = ["brain": "عقلها الجديد", "picture": "صورها", "mine": "صورك", "part": "ملفات كبيرة", "face": "وجهها"][x.kind] ?? "تفاصيل صغيرة"; part = 0
+        doing = ["brain": "عقلها الجديد", "picture": "صورها", "mine": "صورك", "part": "ملفات كبيرة", "face": "وجهها", "month": "ملخص الشهر"][x.kind] ?? "تفاصيل صغيرة"; part = 0
         let file = Self.folder.appending(path: x.sha.prefix(24) + ".part")
         if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
         let h = try FileHandle(forWritingTo: file); defer { try? h.close() }
@@ -178,6 +179,9 @@ final class Home: ObservableObject {
             if let l = j["album"] as? [JSON] { chat.keepPictures(l.compactMap { $0["file"] as? String }); chat.take(abouts: l) }
             if let l = j["mine"] as? [JSON] { chat.take(hisList: l) }
         }
+        case "month": // he read it over and decided: what stays in words, and which talk leaves
+            guard let j = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON, let m = j["month"] as? String else { break }
+            try chat.take(month: j); months[m] = x.sha
         case "mine": chat.take(his: try Data(contentsOf: file), id: x.id)
         case "part":
             let to = place(x); try? FileManager.default.removeItem(at: to); try FileManager.default.moveItem(at: file, to: to)
@@ -207,19 +211,30 @@ final class Home: ObservableObject {
     /// What her eyes saw in pictures that had nothing written under them.
     private var saws: [String: String] { get { UserDefaults.standard.dictionary(forKey: "home.saws") as? [String: String] ?? [:] } set { UserDefaults.standard.set(newValue, forKey: "home.saws") } }
     func saw(_ file: String, _ about: String) { saws[file] = about }
+    /// Months he decided about, and those whose talk he brought back.
+    private var months: [String: String] { get { UserDefaults.standard.dictionary(forKey: "home.months") as? [String: String] ?? [:] } set { UserDefaults.standard.set(newValue, forKey: "home.months") } }
+    private var broughtBack: [String] { get { UserDefaults.standard.stringArray(forKey: "home.back") ?? [] } set { UserDefaults.standard.set(newValue, forKey: "home.back") } }
+    func bringBack(_ month: String) { months[month] = nil; have["month-" + month] = nil; broughtBack = Array(Set(broughtBack + [month])) }
+    /// A finished month goes to his computer once, and only after he has chosen a password there.
+    private func sendMonths(_ m: Ready.Months) async {
+        guard m.on else { return }
+        for name in ChatModel.shared.wholeMonths() where !(m.have ?? []).contains(name) {
+            guard let d = ChatModel.shared.talk(of: name), (try? await ask("/month?m=\(name)", body: d)) != nil else { return }
+        }
+    }
     private var waitingFor: Task<Void, Never>?
     func wish(_ text: String) {
         if !text.isEmpty, wishes.contains(where: { $0["text"] == text }) { wait(); return }
         wishes = Array((wishes + [["id": UUID().uuidString.lowercased(), "text": text, "at": "\(Int(Date().timeIntervalSince1970))"]]).suffix(12)); wait()
     }
-    func forgetWishes() { wishes = []; waitingFor?.cancel(); waitingFor = nil }
+    func forgetWishes() { wishes = []; months = [:]; have = have.filter { !$0.key.hasPrefix("month-") }; waitingFor?.cancel(); waitingFor = nil }
     /// While the app is open and something is still wished for, the computer is asked quietly now and then.
     private func wait() {
         guard waitingFor == nil, paired else { return }
         waitingFor = Task { defer { waitingFor = nil }
             while !Task.isCancelled, !(wishes.isEmpty && took.isEmpty) { if doing == nil, UIApplication.shared.applicationState == .active { await tell() }; if wishes.isEmpty && took.isEmpty { break }; do { try await Task.sleep(for: .seconds(20)) } catch { return } } }
     }
-    private struct Ready: Decodable { struct One: Decodable { let id, sha, about: String; let size: Int64 }; let ready: [One]?; let gone: [String]? }
+    private struct Ready: Decodable { struct One: Decodable { let id, sha, about: String; let size: Int64 }; struct Months: Decodable { let on: Bool; let have: [String]? }; let ready: [One]?; let gone: [String]?; let months: Months? }
     private func bringWishes(_ r: Ready) async {
         for g in r.gone ?? [] { wishes.removeAll { $0["id"] == g } }
         for x in r.ready ?? [] where wishes.contains(where: { $0["id"] == x.id }) {
@@ -231,12 +246,12 @@ final class Home: ObservableObject {
 
     private func tell() async {
         let sent = took
-        let seen = saws
-        let j: JSON = ["seen": seen.map { ["file": $0.key, "about": $0.value] }, "wishes": wishes, "took": sent, "given": ChatModel.shared.givenPictures(), "refused": ModelStore.shared.refused ?? "", "app": ChatModel.version, "brain": ModelStore.shared.ownNumber, "got": UserDefaults.standard.integer(forKey: "home.release"), "held": ChatModel.shared.held(), "left": ChatModel.shared.albumReady]
+        let seen = saws, back_ = broughtBack
+        let j: JSON = ["seen": seen.map { ["file": $0.key, "about": $0.value] }, "months": months, "back": back_, "wishes": wishes, "took": sent, "given": ChatModel.shared.givenPictures(), "refused": ModelStore.shared.refused ?? "", "app": ChatModel.version, "brain": ModelStore.shared.ownNumber, "got": UserDefaults.standard.integer(forKey: "home.release"), "held": ChatModel.shared.held(), "left": ChatModel.shared.albumReady]
         if let d = try? JSONSerialization.data(withJSONObject: j) {
             guard let back = try? await ask("/say", body: d, quick: true) else { return }
-            took = took.filter { !sent.contains($0) }; saws = saws.filter { seen[$0.key] != $0.value }
-            if let r = try? JSONDecoder().decode(Ready.self, from: back) { await bringWishes(r) }
+            took = took.filter { !sent.contains($0) }; saws = saws.filter { seen[$0.key] != $0.value }; broughtBack = broughtBack.filter { !back_.contains($0) }
+            if let r = try? JSONDecoder().decode(Ready.self, from: back) { await bringWishes(r); if let m = r.months { await sendMonths(m) } }
             if !took.isEmpty { await tell() } // the picture is in the chat: the computer hears it at once
         }
     }
