@@ -13,8 +13,8 @@ var things = map[string]string{"كنزه": "sweater", "بلوزه": "blouse", "�
 	"تخت": "bed", "كنبايه": "sofa", "كنبه": "sofa", "برداي": "curtain", "بردايه": "curtain", "برادي": "curtains", "سجاده": "rug", "خزانه": "wardrobe", "مرايه": "mirror", "شباك": "window", "بلكونه": "balcony", "بلكون": "balcony", "سطح": "rooftop", "مطبخ": "kitchen", "صالون": "living room", "غرفه": "room", "حمام": "bathroom", "درج": "stairs", "طاوله": "table", "كرسي": "chair", "سياره": "car", "حاره": "neighborhood street", "شارع": "street", "سوق": "market", "بحر": "sea", "شط": "beach", "جبل": "mountain", "حديقه": "garden", "جنينه": "garden", "مقهى": "cafe", "كافيه": "cafe", "مكتبه": "bookshop", "شغل": "work",
 	"كاسه": "glass", "شاي": "tea", "فنجان": "small cup", "قهوه": "coffee", "كتاب": "book", "ورد": "flowers", "ورده": "a rose", "بسه": "cat", "قطه": "cat", "كلب": "dog", "شمسيه": "umbrella", "تلفون": "phone",
 	"شتا": "rain", "مطر": "rain", "غيم": "clouds", "تلج": "snow", "ثلج": "snow", "مغرب": "sunset", "غروب": "sunset", "عصر": "late afternoon", "صبح": "morning", "ظهر": "noon", "ليل": "night", "عتمه": "dark", "ضو": "light", "شمس": "sun", "شموع": "candles",
-	"بتضحك": "laughing", "مبتسمه": "smiling", "مبسوطه": "happy", "زعلانه": "sad", "سرحانه": "lost in thought", "نعسانه": "sleepy", "مستحيه": "shy", "خجلانه": "shy", "قاعده": "sitting", "واقفه": "standing", "متكيه": "leaning on", "ماشيه": "walking", "نايمه": "lying down asleep", "ماسكه": "holding", "لابسه": "wearing", "بتقرا": "reading", "بتطبخ": "cooking", "بتشرب": "drinking", "بتكتب": "writing", "بتطلع": "looking", "صاحيه": "awake", "مربوط": "tied up", "مفتوح": "let down", "مفرود": "let down", "جديله": "braid", "سيلفي": "selfie", "قريب": "close-up", "بعيد": "from a distance",
-	"طويل": "long", "طويله": "long", "قصير": "short", "قصيره": "short", "صغير": "small", "صغيره": "small", "كبير": "big", "كبيره": "big", "واسع": "loose", "واسعه": "loose", "مخطط": "striped", "مخططه": "striped", "مورد": "floral", "مورده": "floral", "صوف": "wool", "خشب": "wood", "جلد": "leather", "شوي": "a little"}
+	"بتضحك": "laughing", "مبتسمه": "smiling", "مبسوطه": "happy", "زعلانه": "sad", "سرحانه": "lost in thought", "نعسانه": "sleepy", "مستحيه": "shy", "خجلانه": "shy", "قاعده": "sitting", "واقفه": "standing", "متكيه": "leaning", "ماشيه": "walking", "نايمه": "lying down asleep", "ماسكه": "holding", "لابسه": "wearing", "بتقرا": "reading", "بتطبخ": "cooking", "بتشرب": "drinking", "بتكتب": "writing", "بتطلع": "looking", "صاحيه": "awake", "شعرها": "her hair", "مربوط": "tied up", "مفتوح": "let down", "مفرود": "let down", "جديله": "braid", "سيلفي": "selfie", "من قريب": "close-up", "من بعيد": "from a distance", "كاسه شاي": "glass of tea", "كاسه مي": "glass of water", "فنجان قهوه": "cup of coffee", "غرفه نوم": "bedroom", "غرفه النوم": "bedroom", "وقت المغرب": "sunset", "وقت الغروب": "sunset", "وقت العصر": "late afternoon", "ضو الصبح": "morning light", "ضو الشمس": "sunlight", "ورق شجر": "leaves",
+	"طويل": "long", "طويله": "long", "قصير": "short", "قصيره": "short", "صغير": "small", "صغيره": "small", "كبير": "big", "كبيره": "big", "واسع": "loose", "واسعه": "loose", "مخطط": "striped", "مخططه": "striped", "مورد": "floral", "مورده": "floral", "صوف": "wool", "خشب": "wood", "جلد": "leather"}
 
 func bare(w string) []string { // the word, and the word without what is glued to its beginning
 	o := []string{w}
@@ -39,13 +39,171 @@ func meaning(w string) (string, bool) { // what it means, and whether it is a co
 
 var arWord = regexp.MustCompile(`[\p{Arabic}\p{Mn}]+`)
 
-func glossed(t string) string {
-	return arWord.ReplaceAllStringFunc(strings.NewReplacer("،", " ، ", "؟", " ؟ ").Replace(t), func(w string) string {
-		if e, _ := meaning(w); e != "" {
-			return w + " (" + e + ")"
+type word struct{ ar, en, kind string } // kind: color, how, do, thing; empty when it is not known
+
+func kindOf(en string, color bool) string {
+	switch {
+	case color:
+		return "color"
+	case regexp.MustCompile(`^(long|short|small|big|loose|striped|floral|wool|wood|leather|tied up|let down)$`).MatchString(en):
+		return "how"
+	case strings.HasSuffix(strings.Fields(en)[0], "ing") || en == "lost in thought" || en == "happy" || en == "sad" || en == "sleepy" || en == "shy" || en == "awake":
+		if en != "living room" {
+			return "do"
 		}
-		return w
-	})
+	}
+	return "thing"
+}
+func words_(t string) []word { // his text in order, two words together where they mean one thing
+	o, l := []word{}, arWordOrMark.FindAllString(t, -1)
+	for i := 0; i < len(l); i++ {
+		if i+1 < len(l) {
+			for _, x := range bare(plain(l[i])) {
+				if e := things[x+" "+plain(l[i+1])]; e != "" {
+					o = append(o, word{l[i] + " " + l[i+1], e, "thing"})
+					i++
+					goto next
+				}
+			}
+		}
+		if e, c := meaning(l[i]); e != "" {
+			o = append(o, word{l[i], e, kindOf(e, c)})
+		} else {
+			o = append(o, word{l[i], "", ""})
+		}
+	next:
+	}
+	return o
+}
+
+var arWordOrMark = regexp.MustCompile(`[\p{Arabic}\p{Mn}]*[\p{L}\p{Mn}]+|[0-9a-zA-Z-]+|[،,.؟!]`)
+
+func glossed(t string) string {
+	o := []string{}
+	for _, w := range words_(t) {
+		if w.en != "" {
+			w.ar += " (" + w.en + ")"
+		}
+		o = append(o, w.ar)
+	}
+	return strings.Join(o, " ")
+}
+
+type bit struct{ ar, en, head, kind string }
+
+// The plain things in his text, each with its own colour: «white bed», «holding glass of tea».
+func bits(t string) []bit {
+	o, l := []bit{}, words_(t)
+	for i := 0; i < len(l); i++ {
+		w := l[i]
+		if w.kind != "thing" && w.kind != "do" || w.en == "wearing" {
+			continue
+		}
+		b := bit{w.ar, w.en, w.en, w.kind}
+		if w.kind == "do" {
+			if i+1 < len(l) && l[i+1].kind == "thing" && !strings.HasPrefix(l[i+1].ar, "بال") && !strings.HasPrefix(l[i+1].ar, "عال") && regexp.MustCompile("^(holding|reading|drinking|cooking|writing)$").MatchString(w.en) {
+				b.ar, b.en = b.ar+" "+l[i+1].ar, b.en+" "+l[i+1].en
+				i++
+			}
+			o = append(o, b)
+			continue
+		}
+		before, after := "", ""
+		for i+1 < len(l) && (l[i+1].kind == "color" || l[i+1].kind == "how") {
+			i++
+			b.ar += " " + l[i].ar
+			if l[i].en == "tied up" || l[i].en == "let down" {
+				after += " " + l[i].en
+			} else {
+				before = before + l[i].en + " "
+			}
+		}
+		b.en = before + b.en + after
+		o = append(o, b)
+	}
+	return o
+}
+
+var wearable = regexp.MustCompile(`(sweater|blouse|skirt|trousers|jeans|shirt|dress|abaya|shoes|boots|sandals|scarf|shawl|hat|jacket|coat|pajamas|hoodie|outfit|apron|earrings|necklace|glasses|watch)$`)
+var rooms = regexp.MustCompile(`(window|balcony|rooftop|kitchen|room|bathroom|stairs|car|street|market|sea|beach|mountain|garden|cafe|bookshop|work)$`)
+var lit = regexp.MustCompile(`(rain|clouds|snow|sunset|afternoon|morning|noon|night|dark|light|sun|candles)$`)
+var sight_ = regexp.MustCompile(`(selfie|close-up|distance)$`)
+
+func (a *Prompt) has(role string) bool {
+	for _, r := range a.Refs {
+		if r.Role == role {
+			return true
+		}
+	}
+	return false
+}
+func (a *Prompt) add(key string, b bit) {
+	for i := range a.Got {
+		if a.Got[i].Key == key {
+			a.Got[i].En += ", " + b.en
+			a.Got[i].Ar += "، " + b.ar
+			return
+		}
+	}
+	a.Got = append(a.Got, Got{key, b.en, b.ar})
+}
+
+// What it left out or mixed up is put back from the plain words.
+func (a *Prompt) complete() {
+	all := func() string {
+		o := ""
+		for _, g := range a.Got {
+			o += " | " + strings.ToLower(g.En)
+		}
+		return o
+	}
+	for _, b := range bits(a.Text) {
+		has, stem := all(), b.head
+		if b.kind == "do" {
+			stem = b.head[:min(len(b.head), 5)]
+		}
+		if i := strings.LastIndex(b.head, " "); i > 0 && b.kind == "thing" && !strings.Contains(b.head, " of ") {
+			stem = b.head[i+1:]
+		}
+		there := func(x string) bool { return regexp.MustCompile(`\b` + regexp.QuoteMeta(x)).MatchString(has) }
+		if b.kind == "thing" {
+			there = func(x string) bool { return regexp.MustCompile(`\b` + regexp.QuoteMeta(x) + `s?\b`).MatchString(has) }
+		}
+		if what, ok := strings.CutPrefix(b.en, b.head+" "); ok && b.kind == "do" { // «holding» means nothing without what she holds
+			stem = what
+		}
+		if there(stem) {
+			if c := enColour.FindString(b.en); c != "" && b.kind == "thing" && !strings.Contains(has, strings.ToLower(b.en)) { // it is there under another colour, or turned around
+				turned := regexp.MustCompile(`(?i)((?:navy blue|sky blue|olive green|red|blue|green|yellow|white|black|brown|orange|pink|purple|lilac|grey|gray|beige|turquoise|burgundy|golden|silver|long|short|small|big) )*` + `\b` + regexp.QuoteMeta(b.head) + `s?\b( (?:navy blue|sky blue|olive green|red|blue|green|yellow|white|black|brown|orange|pink|purple|lilac|grey|gray|beige|turquoise|burgundy|golden|silver|long|short|small|big)\b)*`)
+				for i := range a.Got {
+					a.Got[i].En = turned.ReplaceAllString(a.Got[i].En, b.en)
+				}
+			}
+			continue
+		}
+		if role := map[bool]string{true: "wear", false: "place"}[wearable.MatchString(b.head)]; b.kind == "thing" && a.has(role) && b.en == b.head && (role == "wear" || rooms.MatchString(b.head)) {
+			continue // the picture shows it
+		}
+		key := "extra"
+		switch {
+		case a.Subject != "her":
+			key = "details"
+		case b.kind == "do" && (b.en == "happy" || b.en == "sad" || b.en == "sleepy" || b.en == "shy"):
+			key = "mood"
+		case b.kind == "do":
+			key = "doing"
+		case wearable.MatchString(b.head):
+			key = "clothes"
+		case rooms.MatchString(b.head) && a.got("place") == "":
+			key = "place"
+		case sight_.MatchString(b.en):
+			key = "view"
+		}
+		if lit.MatchString(b.head) {
+			key = "light"
+		}
+		a.add(key, b)
+	}
 }
 
 var enColour = regexp.MustCompile(`(?i)\b(navy blue|sky blue|olive green|red|blue|green|yellow|white|black|brown|orange|pink|purple|lilac|grey|gray|beige|turquoise|burgundy|golden|silver|oval)\b`)
@@ -69,6 +227,17 @@ func (a *Prompt) settle() {
 	}
 	keep, used := []Got{}, map[string]bool{}
 	for _, g := range a.Got {
+		if g.Key == "clothes" && regexp.MustCompile(`^(is )?(holding|sitting|standing|leaning|reading|walking)`).MatchString(g.En) {
+			g.Key = "doing"
+			for _, x := range a.Got {
+				if x.Key == "doing" {
+					g.Key = "extra"
+				}
+			}
+		}
+		if (g.Key == "clothes" && a.has("wear") || g.Key == "place" && a.has("place")) && len(coloursOf(g.Ar)) == 0 && regexp.MustCompile(`(?i)^(wearing |in |at )?(the )?(that|this|these|those|same)\b`).MatchString(g.En) {
+			continue // the picture shows it
+		}
 		n, hit, fresh := 0, 0, 0
 		for _, w := range strings.Fields(plain(g.Ar)) {
 			n++
@@ -85,7 +254,7 @@ func (a *Prompt) settle() {
 				fresh++
 			}
 		}
-		if n == 0 || hit*3 < n*2 || fresh == 0 { // not his, or said already in another part
+		if n == 0 || hit*3 < n*2 || fresh == 0 || regexp.MustCompile(`^(a little|a bit|holding|light|the)$`).MatchString(strings.ToLower(g.En)) { // not his, or said already in another part
 			continue
 		}
 		if c := coloursOf(g.Ar); len(c) > 0 {
@@ -108,6 +277,7 @@ func (a *Prompt) settle() {
 		keep = append(keep, g)
 	}
 	a.Got = keep
+	a.complete()
 }
 
 var stands = regexp.MustCompile(`(?i)^(in|on|at|by|near|beside|under|inside|outside|behind|next|over|sitting|standing|leaning)\b`)
