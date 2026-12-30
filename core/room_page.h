@@ -220,5 +220,7 @@
                 if (words_.empty() || barred(words_)) continue; }
             feels.push_back(feel); parts.push_back(words_); if (parts.size() >= 4) break;
         }
-        return {{"parts", parts}, {"feels", feels}, {"marks", marks}, {"again", parts.empty() && marks.empty()}, {"dropped", dropped}, {"why", why}};
+        bool only = parts.empty() && !marks.empty(); for (auto & m : marks) only &= m["kind"] == "photo"; // he shows her a picture and she only writes one back, in his own form: that is an echo, not an answer
+        if (only) { auto l = run("SELECT media FROM message WHERE mine=1 AND kind!='later' ORDER BY id DESC LIMIT 1"); only = !l.empty() && l[0]["media"] == "photo"; }
+        return {{"parts", parts}, {"feels", feels}, {"marks", marks}, {"again", (parts.empty() && marks.empty()) || only}, {"dropped", dropped}, {"why", why}};
     }

@@ -29,7 +29,7 @@ jobs:
           g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2"; }
           g brain.gguf unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf & g draw.gguf unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g read.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait; mv draw.gguf read.gguf vae.safetensors "out/h/الملفات الكبيرة/"; export PYTHONUTF8=1
           python - <<'P'
-          import http.server, threading, subprocess, os, json, time, urllib.request
+          import http.server, threading, sys, subprocess, os, json, time, urllib.request
           class K(http.server.BaseHTTPRequestHandler):
               def log_message(s,*a): pass
               def do_POST(s): s.rfile.read(int(s.headers['Content-Length'])); K.auth=s.headers['Authorization']; s.send_response(200); s.send_header('Content-Length','2'); s.end_headers(); s.wfile.write(b'{}')
@@ -43,13 +43,18 @@ jobs:
           b=do('book_new',name='أول',text='هو: مرحبا\nهي: هلا\n'); ok(not do('book_ready',id=b['id'],ready=True).get('error'),'book')
           t=time.time(); x=do('say',talk=[{'text':'السلام عليكم'}]); print(x,round(time.time()-t)); ok(bool(x.get('parts')),'talks on Windows')
           t=time.time(); x=do('say',talk=[{'text':'السلام عليكم'},{'she':True,'text':'اهلين'},{'text':'كيفك'}]); print(x,round(time.time()-t))
-          g=do('paint',card='s1',count=1); print(g); t=time.time() - (9999 if g.get('error') else 0); a=do('all')
+          subprocess.run([sys.executable,'-m','pip','install','-q','cryptography']); import base64,hmac,hashlib; from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          key=base64.urlsafe_b64decode(json.load(open(os.path.join(r,'ملفات البرنامج','state.json'),encoding='utf-8'))['phone']['key']+'=')
+          def phone(**q):
+              about='POST /say'; at=str(int(time.time())); n=os.urandom(12); sig=hmac.new(key,(at+' '+about).encode(),hashlib.sha256).hexdigest()
+              z=urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:47111/say',data=n+AESGCM(key).encrypt(n,json.dumps(q).encode(),about.encode()),headers={'X-Home':at+'.'+sig})).read(); return json.loads(AESGCM(key).decrypt(z[:12],z[12:],about.encode()))
+          W=[{'id':'11111111-aaaa','text':'بالبلكونة بالكنزة الخضرا'}]; print(phone(app='t',wishes=W)); t=time.time(); a=do('all'); print('DISK',a['disk']); ok(a['disk']['free']>10**9,'sees the free space')
           while time.time()-t<1500:
               time.sleep(8); a=do('all')
               if a['pics'] or a['paint'].get('error'): break
-          print(a['paint'],a['pics']); ok(bool(a['pics']),'paints on Windows')
+          print(a['paint'],a['pics']); ok(bool(a['pics']),'paints her wish on Windows'); ok(phone(app='t',wishes=W)['ready']==[],'waits for his look'); print(do('wish',id=W[0]['id'],go=True)); ok(len(phone(app='t',wishes=W)['ready'])==1,'and goes when he agrees')
           if not a['pics']: print(open(os.path.join(r,'ملفات البرنامج','paint-log.txt'),encoding='utf-8',errors='replace').read()[-3000:])
-          do('quit'); time.sleep(3); ok(p.poll() is not None,'quits'); ok('llama-server' not in subprocess.run('tasklist',capture_output=True,text=True).stdout,'leaves nothing behind')
+          do('eject'); time.sleep(5); ok(p.poll() is not None,'quits'); ok('llama-server' not in subprocess.run('tasklist',capture_output=True,text=True).stdout,'leaves nothing behind')
           import glob,shutil; [shutil.copy(f,'pic.png') for f in glob.glob(os.path.join(r,'الصور','*.png'))[:1]]
           raise SystemExit(bool(bad))
           P
