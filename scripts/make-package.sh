@@ -9,3 +9,7 @@ unzip -q "$KIT" -d "$D/kit" && mv "$D"/kit/kit/* "$D/1 الكمبيوتر/أدو
 python3 her/dress.py "$IPA" her/face-512.png "$D/2 الآيفون/Room-0.6.ipa"
 cp docs/guide.html "$D/الدليل.html"; cp docs/start.txt "$D/ابدأ من هون.txt"
 git archive HEAD | tar x -C "$D/3 المصدر"
+(cd "$OUT" && python3 -c "
+import zipfile,os
+z=zipfile.ZipFile('Room-0.6.zip','w',zipfile.ZIP_DEFLATED) # python writes the Arabic names so that Windows reads them
+[z.write(os.path.join(r,x)) for r,d,f in os.walk('.') for x in f if not x.endswith('.zip')]; z.close()")

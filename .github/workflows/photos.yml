@@ -1,0 +1,13 @@
+name: photos
+on: { workflow_dispatch: }
+permissions: { contents: read }
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          pip install -q pillow --break-system-packages
+          python3 tools/photos.py pics maqluba="maqluba" musakhan="musakhan" hummus="hummus plate" falafel="falafel plate" mansaf="mansaf" pizza="pizza margherita" kunafa="knafeh nabulsi" coffee="arabic coffee cup" cat="cat on sofa" car="red car parked street" blue="blue car parked" street="street rain night" boxes="cardboard boxes warehouse" paper="handwritten arabic note paper" dog="dog beach" laptop="laptop desk"
+      - { uses: actions/upload-artifact@v4, with: { name: photos, path: pics/*.jpg, retention-days: 5 } }

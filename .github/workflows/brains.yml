@@ -1,0 +1,25 @@
+name: brains
+on: { workflow_dispatch: }
+permissions: { contents: read }
+jobs:
+  own:
+    strategy: { fail-fast: false, matrix: { n: [1, 2] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost; sudo swapoff -a; sudo fallocate -l 14G /mnt/sw 2>/dev/null || sudo fallocate -l 14G /sw; F=$( [ -f /mnt/sw ] && echo /mnt/sw || echo /sw ); sudo chmod 600 $F; sudo mkswap -q $F; sudo swapon $F
+          pip install -q torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu 2>&1 | tail -2; pip install -q $(cat train/versions.txt) 2>&1 | tail -2
+          sed 's/^هي:/نور:/' tools/book$([ ${{ matrix.n }} = 2 ] && echo 2).txt > data.txt; grep -c 'نور:' data.txt
+          echo '{"name":"نور","number":${{ matrix.n }},"epochs":5,"exam":["السلام عليكم","كيفك"]}' > config.json
+          python3 -c "from huggingface_hub import snapshot_download as d; d('unsloth/gemma-4-E2B', local_dir='raw', allow_patterns=['*.json','*.safetensors','*.jinja','tokenizer*'])"; ls -l raw
+      - if: matrix.n == 1
+        run: |
+          git clone -q --depth 1 -b b13721 https://github.com/ggml-org/llama.cpp ll
+          PYTHONPATH=ll/gguf-py python3 ll/convert_hf_to_gguf.py raw --mmproj --outtype f16 --outfile eyes.gguf 2>&1 | tail -8; ls -l *.gguf
+      - { if: matrix.n == 1, uses: actions/upload-artifact@v4, with: { name: eyes, path: "*.gguf", retention-days: 5, compression-level: 0 } }
+      - run: |
+          rm -f *.gguf; timeout 2400 python3 train/train.py --data data.txt --config config.json --model raw --out merged --report report.txt 2>&1; test -s report.txt; rm -rf raw
+          ./train/finish.sh merged ${{ matrix.n }} brain.gguf work
+      - { uses: actions/upload-artifact@v4, with: { name: "brain-${{ matrix.n }}", path: brain.gguf, retention-days: 5, compression-level: 0 } }
