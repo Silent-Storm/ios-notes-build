@@ -286,7 +286,7 @@ func init() {
 				return nil, say("ما لقيت الصورة.")
 			}
 			if p.About == "" {
-				p.About = w.Text
+				p.About, p.By = w.Text, "scene"
 			}
 			w.Pic, w.State, p.State, p.Wish = p.ID, "ready", "given", w.ID
 		case yes(q, "again"):
@@ -306,6 +306,16 @@ func init() {
 		return nil, nil
 	}
 	acts["again"] = func(q M, r *http.Request) (any, error) { // the same scene once more, beside the first
+		mu.Lock()
+		if p := pic(str(q, "id")); p != nil && asked(p.Ask) != nil && painterReady() {
+			a := *asked(p.Ask)
+			mu.Unlock()
+			brushMu.Lock()
+			queue = append(queue, order{ask: &a})
+			brushMu.Unlock()
+			return nil, nil
+		}
+		mu.Unlock()
 		if !painterReady() {
 			return nil, say("الرسام بده ملفاته أول، مرة وحدة (5.4 جيجا). نزّلها من «التلفون والملفات».")
 		}

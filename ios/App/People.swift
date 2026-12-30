@@ -97,6 +97,7 @@ struct MeView: View {
     @State private var chosen: PhotosPickerItem?
     @State private var face = UIImage(contentsOfFile: Media.url("me.jpg").path)
     @State private var born = Date()
+    @State private var mine: [(file: String, about: String)] = []
 
     var body: some View {
         Form {
@@ -118,9 +119,12 @@ struct MeView: View {
                     }
                 }
             } footer: { Text("بيضل على تلفونك. الشغل والسكن والحالة واللي بتحبه بتصير تعرفهم عنك.") }
+            if !mine.isEmpty {
+                Section { ForEach(mine, id: \.file) { f in HStack(spacing: 12) { Thumbnail(file: f.file, fill: true).frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 9)); Text(f.about.isEmpty ? "بدون وصف" : f.about).font(.subheadline).foregroundStyle(f.about.isEmpty ? .secondary : .primary) } } } header: { Text("صورك اللي بتعرفها") } footer: { Text("بتضيفهم وبتعدّلهم من الكمبيوتر، قسم «صوري».") }
+            }
         }
         .navigationTitle("بروفايلي").navigationBarTitleDisplayMode(.inline)
-        .onAppear { p = chat.profile; if let s = p["birthday"], let d = Self.day.date(from: s) { born = d } }
+        .onAppear { mine = chat.hisPictures(); p = chat.profile; if let s = p["birthday"], let d = Self.day.date(from: s) { born = d } }
         .onDisappear {
             chat.profile = p
             if let n = p["name"]?.trimmingCharacters(in: .whitespaces), !n.isEmpty { chat.know(name: n) }

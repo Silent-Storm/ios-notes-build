@@ -24,10 +24,10 @@ import (
 	"time"
 )
 
-//go:embed ui seed limits.txt train
+//go:embed ui seed limits.txt loans.txt train
 var inside embed.FS
 
-const version = "1.1"
+const version = "1.2"
 
 type M = map[string]any
 
@@ -35,6 +35,7 @@ type Who struct {
 	Name  string `json:"name"`
 	Title string `json:"title"`
 	ID    string `json:"id"`
+	Look  string `json:"look"`
 }
 
 var (
@@ -59,6 +60,9 @@ type State struct {
 	World    []*Thing          `json:"world"`
 	Cards    []*Card           `json:"cards"`
 	Pics     []*Pic            `json:"pics"`
+	Mine     []*Pic            `json:"mine"` // his own pictures
+	Prompts  []*Prompt         `json:"prompts"`
+	Tail     string            `json:"tail"` // what he always adds to a prompt
 	Wishes   []*Wish           `json:"wishes"`
 	Auto     bool              `json:"auto"` // what she wished for goes to her at once, without his look
 	Phone    Phone             `json:"phone"`
@@ -153,7 +157,7 @@ func main() {
 	if already(port) { // it is running: only its window is wanted
 		return
 	}
-	for _, d := range []string{"كتب " + who.Name, "كتب " + who.Name + "/مش جاهز", "العقول", "عالمها", "الصور", "أدوات", "الملفات الكبيرة", "نسخ احتياطية", "ملفات البرنامج"} {
+	for _, d := range []string{"كتب " + who.Name, "كتب " + who.Name + "/مش جاهز", "العقول", "عالمها", "الصور", "صوري", "أدوات", "الملفات الكبيرة", "نسخ احتياطية", "ملفات البرنامج"} {
 		if err := os.MkdirAll(path(filepath.FromSlash(d)), 0o755); err != nil {
 			fatal("ما بقدر أكتب بهالمجلد. انقل البرنامج لمجلد على سطح المكتب أو الفلاشة وافتحه من هناك.")
 		}
@@ -184,6 +188,7 @@ func main() {
 	go servePhone()
 	go followJob()
 	go paintLoop()
+	go eyeLoop()
 	go func() { time.Sleep(300 * time.Millisecond); openWindow(address()) }()
 	log.Println("open", address())
 	http.Serve(l, routes())
@@ -299,7 +304,7 @@ func init() {
 		defer mu.Unlock()
 		life, _ := os.ReadFile(path("مين هي.txt"))
 		return M{"who": who, "version": version, "books": bookList(), "brains": st.Brains, "talk": st.Talk, "send": st.Send, "words": st.Words, "fixed": fixedWords(), "profile": st.Profile,
-			"life": string(life), "life_in": st.LifeIn, "sections": st.Sections, "world": st.World, "cards": st.Cards, "pics": st.Pics, "wishes": st.Wishes, "auto": st.Auto, "disk": diskView(), "job": st.Job, "kaggle": M{"user": st.Kaggle.User, "on": st.Kaggle.Key != ""},
+			"life": string(life), "life_in": st.LifeIn, "sections": st.Sections, "world": st.World, "cards": st.Cards, "pics": st.Pics, "wishes": st.Wishes, "mine": st.Mine, "prompts": st.Prompts, "tail": st.Tail, "eye": eyeView(), "auto": st.Auto, "disk": diskView(), "job": st.Job, "kaggle": M{"user": st.Kaggle.User, "on": st.Kaggle.Key != ""},
 			"phone": phoneView(), "exam": st.Exam, "tools": toolsView(), "options": options, "paint": paintView(), "root": root}, nil
 	}
 	acts["profile"] = func(q M, r *http.Request) (any, error) {
@@ -394,12 +399,12 @@ func serveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind, name, _ := strings.Cut(p, "/")
-	dir := map[string]string{"world": "عالمها", "pics": "الصور", "brains": "العقول"}[kind]
+	dir := map[string]string{"world": "عالمها", "pics": "الصور", "mine": "صوري", "refs": "ملفات البرنامج/مرفقات", "brains": "العقول"}[kind]
 	if dir == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
 		http.Error(w, "", 404)
 		return
 	}
-	http.ServeFile(w, r, path(dir, name))
+	http.ServeFile(w, r, path(filepath.FromSlash(dir), name))
 }
 
 var badName = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]`)

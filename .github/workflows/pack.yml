@@ -1,10 +1,10 @@
 name: pack
-on: { workflow_dispatch: { inputs: { try: { default: "yes" } } } }
-permissions: { contents: write }
+on: { workflow_dispatch: { inputs: { try: { default: "yes" }, run: { default: "52680702060" } } } }
+permissions: { contents: write, actions: read }
 jobs:
   tools:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 200
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
@@ -23,11 +23,12 @@ jobs:
           for d in talk paint; do for l in vcruntime140 vcruntime140_1 msvcp140 vcomp140; do cp -n /c/Windows/System32/$l.dll kit/$d/ || true; done; done; ls -l kit/*
           7z a -bso0 tools.zip ./kit/*; gh release create tools-${{ github.run_number }} tools.zip -R "$GITHUB_REPOSITORY" -t "tools ${{ github.run_number }}" -n "open source tools"
       - if: inputs.try == 'yes'
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           cd home && go vet . && go build -ldflags "-H windowsgui -s -w" -o ../out/home.exe . && cd ..
           mkdir -p "out/أدوات" "out/h/الملفات الكبيرة"; cp -r kit/* "out/أدوات/"
           g() { curl -fsSL --retry 3 -o "$1" "https://huggingface.co/$2"; }
-          g brain.gguf unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf & g draw.gguf unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g read.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait; mv draw.gguf read.gguf vae.safetensors "out/h/الملفات الكبيرة/"; export PYTHONUTF8=1
+          gh run download ${{ inputs.run }} -R "$GITHUB_REPOSITORY" -n brain-1 -D . & g eyes.gguf unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf & gh release download pics-4 -R "$GITHUB_REPOSITORY" -p '*.jpg' -D pics & gh release download pics-2 -R "$GITHUB_REPOSITORY" -p '*.jpg' -D pics & g draw.gguf unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf & g read.gguf unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf & g vae.safetensors Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors & wait; mv draw.gguf read.gguf vae.safetensors eyes.gguf "out/h/الملفات الكبيرة/"; export PYTHONUTF8=1
           python - <<'P'
           import http.server, threading, sys, subprocess, os, json, time, urllib.request
           class K(http.server.BaseHTTPRequestHandler):
@@ -54,6 +55,28 @@ jobs:
               if a['pics'] or a['paint'].get('error'): break
           print(a['paint'],a['pics']); ok(bool(a['pics']),'paints her wish on Windows'); ok(phone(app='t',wishes=W)['ready']==[],'waits for his look'); print(do('wish',id=W[0]['id'],go=True)); ok(len(phone(app='t',wishes=W)['ready'])==1,'and goes when he agrees')
           if not a['pics']: print(open(os.path.join(r,'ملفات البرنامج','paint-log.txt'),encoding='utf-8',errors='replace').read()[-3000:])
+          def up(kind,f,**q): return json.load(urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:47110/up/{kind}?k=tk&name=Yg&'+'&'.join(f'{k}={v}' for k,v in q.items()),data=open(f,'rb').read(),headers={'X-Home':'1'})))
+          # the eyes on the computer: pictures come in without a word and get one; a word written by hand is never changed
+          names={}
+          for n in ['maqluba-1','hummus-2','pizza-1','coffee-1','car-3','boxes-3','cat-3','laptop-2']: names[up('pic',f'pics/{n}.jpg')['id']]=n
+          m=up('mine','pics/car-3.jpg')['id']; do('mine',id=m,about='سيارة زرقا قديمة'); t=time.time()
+          while time.time()-t<900 and any(not x['about'] for x in do('all')['pics']): time.sleep(5)
+          a=do('all'); print('EYES',round(time.time()-t),'s',a['eye'])
+          for x in a['pics']: print('SEEN',names.get(x['id'],'painted'),'|',x['by'],'|',x['about'],'| saw',x.get('saw'))
+          ok(all(x['about'] for x in a['pics']) and all(x['by']=='eye' for x in a['pics'] if x['id'] in names),'every picture got a word from the eyes'); ok(a['mine'][0]['about']=='سيارة زرقا قديمة','the written word stays')
+          x=do('say',talk=[{'text':'السلام عليكم'}]); ok(bool(x.get('parts')),'talks after looking')
+          W1=up('ref','pics/cat-1.jpg')['id']; W2=up('ref','pics/laptop-1.jpg')['id']; last=None
+          for sub,text,refs in [('her','لابسة كنزة حمرا وقاعدة عالبلكونة، بتضحك، وقت المغرب',[]),('her','سيلفي بالسيارة والدنيا شتا، لابسة جاكيت كحلي ولفحة بيج',[]),('her','واقفة قدام المراية بفستان طويل أخضر وشعرها مربوط',[]),('her','زعلانة شوي ومتكية عالشباك وماسكة كاسة شاي',[]),('her','بتطبخ بالمطبخ ولابسة مريول، والضو أصفر',[]),('her','لابسة هاد الفستان بهاي الغرفة وبتقرأ كتاب، والدنيا ليل',[(W1,'wear'),(W2,'place')]),('her','نفس اللبسة بس خلي لونها أزرق، وماشية بالحارة',[(W1,'wear')]),('her','من قريب، نعسانة، توها صاحية من النوم ببيجاما زهري',[]),('place','غرفة نوم صغيرة، تخت أبيض وبرداية خضرا وسجادة، ضو الصبح داخل من الشباك',[]),('wear','تنورة سودا طويلة مع بلوزة موف وكندرة بيضا',[])]:
+              t=time.time(); g=do('prompt',subject=sub,text=text,refs=[{'id':a_,'role':b_} for a_,b_ in refs]); print('ASK',text,refs and [b_ for _,b_ in refs]); print('  GOT',[(z['key'],z['en'],z['ar']) for z in g.get('got') or []],g.get('error'),round(time.time()-t,1)); print('  FULL',g.get('full')); last=last or g
+              ok(bool(g.get('full')),'prompt')
+          ok(do('prompt',text='بالبيكيني').get('error') is not None,'clothes stay on in prompts')
+          for n in (1,2,3): # how many pictures can the painter take beside the face
+              refs=[{'id':up('ref',f'pics/{z}.jpg')['id'],'role':r_} for z,r_ in [('laptop-1','place'),('cat-1','wear'),('coffee-1','colors')][:n]]; g=do('prompt',id=last['id'],subject='her',text='قاعدة وبتضحك',refs=refs); was=len(do('all')['pics']); do('prompt_do',id=g['id'],paint=True,count=1); t=time.time(); peak=0; time.sleep(3)
+              while time.time()-t<2400:
+                  time.sleep(4); b=do('all'); o=subprocess.run('tasklist /FI "IMAGENAME eq sd-cli.exe" /FO CSV /NH',capture_output=True,text=True,shell=True).stdout.split('","')
+                  if len(o)>4: peak=max(peak,int(''.join(c for c in o[4] if c.isdigit()) or 0))
+                  if len(b['pics'])>was or b['paint'].get('error'): break
+              print('PAINT face +',n,':',round(time.time()-t),'s, memory',round(peak/1e6,1),'GB',b['paint'].get('error')); ok(len(b['pics'])>was,'paints with '+str(n)+' more')
           do('eject'); time.sleep(5); ok(p.poll() is not None,'quits'); ok('llama-server' not in subprocess.run('tasklist',capture_output=True,text=True).stdout,'leaves nothing behind')
           import glob,shutil; [shutil.copy(f,'pic.png') for f in glob.glob(os.path.join(r,'الصور','*.png'))[:1]]
           raise SystemExit(bool(bad))

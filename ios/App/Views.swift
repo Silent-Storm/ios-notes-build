@@ -491,6 +491,8 @@ struct Bubble: View {
     let quoted: Message?
     let last: Bool
     let jump: (Int) -> Void
+    @State private var signing = false
+    @State private var anySign = ""
     @State private var pull: CGFloat = 0
     @State private var open: Sheet? = nil
     @State private var note: String? = nil
@@ -550,6 +552,8 @@ struct Bubble: View {
             if let r = message.reaction { Text(r).font(.footnote).padding(4).background(.background, in: Circle()).offset(y: 12).transition(.scale) }
         }
         .padding(.bottom, message.reaction == nil ? 0 : 12)
+        .alert("أي إيموجي", isPresented: $signing) { TextField("😊", text: $anySign); Button("حطه") { if let c = anySign.first(where: { $0.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F } }) { chat.react(message, String(c)) }; anySign = "" }; Button("إلغاء", role: .cancel) { anySign = "" } }
+        .accessibilityHint(message.reaction.map { "عليها \($0)" } ?? "")
         .onTapGesture(count: 2) { if !message.mine { chat.react(message, "❤️") } }
         .contextMenu { menu }
         .offset(x: pull)
@@ -617,8 +621,9 @@ struct Bubble: View {
     @ViewBuilder private var menu: some View {
         Button { chat.editing = nil; chat.replying = message } label: { Label("رد", systemImage: "arrowshape.turn.up.left") }
         if !message.mine {
-            Button { chat.react(message, "❤️") } label: { Label(message.reaction == "❤️" ? "شيل القلب" : "حبيتها", systemImage: "heart") }
-            Button { chat.react(message, "👎") } label: { Label(message.reaction == "👎" ? "خلص، عادي" : "ما عجبني أسلوبها", systemImage: "hand.thumbsdown") }
+            ControlGroup { ForEach(["❤️", "😂", "😍", "😢"], id: \.self) { e in Button(e) { chat.react(message, e) } } }
+            Button { signing = true } label: { Label("تفاعل ثاني", systemImage: "face.smiling") }
+            if let r = message.reaction { Button { chat.react(message, r) } label: { Label("شيل \(r)", systemImage: "xmark.circle") } }
         }
         if message.mine, message.media == nil { Button { chat.replying = nil; chat.editing = message } label: { Label("تعديل", systemImage: "pencil") } }
         if !message.text.isEmpty { Button { UIPasteboard.general.string = message.text } label: { Label("نسخ", systemImage: "doc.on.doc") } }

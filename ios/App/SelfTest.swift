@@ -178,6 +178,7 @@ enum Demo {
         _ = say(true, "وما لحقت أخلصه", 306)
         let b = say(false, "قديش ضل منه؟", 330)
         if let b { _ = try? mind.call("react", ["id": b, "value": "❤️"]) }
+        if let a { _ = try? mind.call("react", ["id": a, "value": "😂"]) }
         if let name = try? Media.save(sound: (0..<96_000).map { Float(sin(Double($0) * 0.05) * abs(sin(Double($0) * 0.0002))) * 0.5 }) { _ = say(false, "تسجيل", 420, ["media": "voice", "file": name, "extra": ["seconds": 4.0]]) }
         let picture = UIGraphicsImageRenderer(size: CGSize(width: 512, height: 400)).image { c in UIColor(red: 0.4, green: 0.6, blue: 0.7, alpha: 1).setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 512, height: 400)) }
         if let name = try? Media.save(picture: picture) { _ = say(false, "شوف هاي", 500, ["media": "link", "file": name, "extra": ["title": "أغنية هادية", "source": "Apple Music", "link": "https://music.apple.com", "extra_link": "https://www.youtube.com/results?search_query=x"]]) }

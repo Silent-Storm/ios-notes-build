@@ -2660,7 +2660,7 @@ struct room_mind {
             if (q.contains("file")) run("UPDATE message SET file=?, extra=? WHERE id=?", {q["file"], q.contains("extra") ? json(q["extra"].dump()) : json(nullptr), id});
             if (other) run("UPDATE message SET note='other', learned=1 WHERE id=?", {id}); else { learn_words(text, id); take_to_heart(text, m); }
             if (q.contains("status")) run("UPDATE message SET extra=? WHERE id=?", {json{{"status", q["status"]}}.dump(), id}); // he answers one of her statuses
-            he_chose(text); if (!other && (sent.empty() || sent == "photo") && !q.value("call", false)) name_picture(id, text, sent == "photo");
+            he_chose(text); if (!other && (sent.empty() || sent == "photo") && !q.value("call", false)) { if (sent.empty()) correct_picture(id, text); name_picture(id, text, sent == "photo"); }
             if (const long long a = setting("asked_name", 0); a) { // "سامي", or "اسمي سامي": what she asked first
                 run("DELETE FROM setting WHERE key='asked_name'"); vector<string> w; for (auto & x : pieces(text)) if (x.p != "انا" && x.p != "اسمي" && x.p != "ناديني" && x.p != "نادي" && x.p != "معك" && x.p != "هلا" && x.p != "اهلين" && x.p != "مرحبا" && x.p != "هاي") w.push_back(x.raw);
                 if (w.size() == 1 && !greeting(w[0]) && !asking(text) && !hurting(text) && !rude(text) && !forbidden(text) && decode(w[0]).size() >= 2 && decode(w[0]).size() <= 14 && !says(w[0], {"اه", "لا", "طيب", "تمام", "منيح", "بحبك", "حبيبك", "حبيبتي", "شو", "مين"})) remember("شخصي", "الاسم", "اسمه " + w[0], false);
@@ -2716,14 +2716,19 @@ struct room_mind {
         if (cmd == "look") return look_page(q.value("turn", 0));
         if (cmd == "look_done") { // turn: which examples she was shown. again: she only repeated one of them.
             const string about = looked(q.at("output"), q.value("turn", 0)); if (about.empty()) return {{"again", q.value("turn", 0) == 0}, {"about", ""}};
-            const string whole = dressed(about, q); if (q.contains("id")) tell_about(q["id"], [&](json & x) { x["about"] = whole; });
+            string whole = dressed(about, q); if (q.contains("id")) { auto r = run("SELECT text, extra FROM message WHERE id=?", {q["id"]}); if (!r.empty()) { const json x = r[0]["extra"].is_null() ? json::object() : json::parse(r[0]["extra"].get<string>()); if (!first_colour(r[0]["text"].get<string>() + " " + x.value("name", "")).empty()) whole = no_colours(whole); } } if (q.contains("id")) tell_about(q["id"], [&](json & x) { x["about"] = whole; });
             return {{"again", false}, {"about", whole}};
         }
-        if (cmd == "named") { json o = json::array(); for (auto & r : run("SELECT id, file, extra FROM message WHERE mine=1 AND media='photo' AND file IS NOT NULL AND extra LIKE '%\"name\"%' ORDER BY id DESC LIMIT 300")) { const json x = json::parse(r["extra"].get<string>()); o.push_back({{"file", r["file"]}, {"name", x.value("name", "")}}); } return {{"named", o}}; }
+        if (cmd == "named") { json o = json::array(); for (auto & r : run("SELECT id, file, extra FROM message WHERE mine=1 AND media='photo' AND file IS NOT NULL AND extra LIKE '%\"name\"%' ORDER BY id DESC LIMIT 300")) { const json x = json::parse(r["extra"].get<string>()); o.push_back({{"file", r["file"]}, {"name", x.value("name", "")}}); } for (auto & x : setting("his_pics", json::array())) if (!x.value("about", "").empty()) o.push_back({{"file", x["file"]}, {"name", cut(x["about"], 40)}}); return {{"named", o}}; }
+        if (cmd == "touch") { auto l = run("SELECT id FROM message WHERE mine=1 AND at<=? AND kind!='later' ORDER BY id DESC LIMIT 1", {now}); if (l.empty()) return {{"id", 0}}; run("UPDATE message SET reaction=? WHERE id=?", {q.at("emoji"), l[0]["id"]}); set("touched", l[0]["id"]); return {{"id", l[0]["id"]}}; } // the sign she put on his last words
+        if (cmd == "his_list") return {{"list", setting("his_pics", json::array())}};
+        if (cmd == "his_pics") { set("his_pics", q.at("list")); return json::object(); }
+        if (cmd == "album_abouts") { json his = setting("his_pics", json::array()); for (auto & h : his) for (auto & x : q.at("list")) if (h["file"] == x.at("file") && !x.value("about", "").empty()) h["about"] = x["about"]; if (!his.empty()) set("his_pics", his); for (auto & x : q.at("list")) { const string a = x.value("about", ""); if (a.empty()) continue; run("UPDATE album SET about=? WHERE file=?", {a, x.at("file")}); for (auto & r : run("SELECT id FROM message WHERE file=?", {x["file"]})) tell_about(r["id"], [&](json & y) { y["about"] = a; }); } return json::object(); }
+        if (cmd == "album_blank") { json o = run("SELECT file FROM album WHERE coalesce(about,'')='' ORDER BY id LIMIT 40"); for (auto & x : setting("his_pics", json::array())) if (x.value("about", "").empty()) o.push_back({{"file", x["file"]}}); return {{"files", o}}; }
         if (cmd == "moments") {
             auto first = run("SELECT min(at) a, count(*) n FROM message WHERE at<=?", {now});
             return {{"moments", run("SELECT id, text, created FROM memory WHERE kind='لحظة' AND status='kept' ORDER BY id DESC")}, {"since", first[0]["a"]}, {"days", days_together()}, {"messages", first[0]["n"]},
-                    {"loved", run("SELECT id, mine, text, at FROM message WHERE reaction IS NOT NULL AND reaction!='👎' AND text!='' ORDER BY id DESC LIMIT 60")}, {"feels", heart()["feels"]}};
+                    {"loved", run("SELECT id, mine, text, at FROM message WHERE reaction IN('❤️','❤','😍','🥰','😘','💕','💖','💗','💋') AND text!='' ORDER BY id DESC LIMIT 60")}, {"feels", heart()["feels"]}};
         }
         if (cmd == "presence") return presence();
         if (cmd == "draft") { if (q.contains("text")) set("draft", q["text"]); return {{"text", setting("draft", "")}}; } // what he has not sent yet stays in her locked folder
@@ -2798,7 +2803,7 @@ struct room_mind {
             return json::object();
         }
         if (cmd == "gallery") return {{"messages", run("SELECT * FROM message WHERE at<=? AND media IN('voice','photo') AND file IS NOT NULL ORDER BY at DESC, id DESC", {now})}};
-        if (cmd == "files") return {{"files", run("SELECT file FROM message WHERE file IS NOT NULL UNION SELECT file FROM status WHERE file IS NOT NULL UNION SELECT json_extract(extra,'$.preview') FROM status WHERE json_extract(extra,'$.preview') IS NOT NULL UNION SELECT file FROM album UNION SELECT json_extract(extra,'$.preview') FROM message WHERE media='link' AND json_extract(extra,'$.preview') IS NOT NULL UNION SELECT j.value FROM message m, json_each(m.extra, '$.more') j WHERE m.media='link' AND m.extra LIKE '%\"more\"%'")}};
+        if (cmd == "files") return {{"files", run("SELECT file FROM message WHERE file IS NOT NULL UNION SELECT file FROM status WHERE file IS NOT NULL UNION SELECT json_extract(extra,'$.preview') FROM status WHERE json_extract(extra,'$.preview') IS NOT NULL UNION SELECT file FROM album UNION SELECT json_extract(j.value,'$.file') FROM setting, json_each(setting.value) j WHERE setting.key='his_pics' UNION SELECT json_extract(extra,'$.preview') FROM message WHERE media='link' AND json_extract(extra,'$.preview') IS NOT NULL UNION SELECT j.value FROM message m, json_each(m.extra, '$.more') j WHERE m.media='link' AND m.extra LIKE '%\"more\"%'")}};
         if (cmd == "base") { set_base(q); return json::object(); }
         if (cmd == "tune") return set_tune(q.at("update"));
         if (cmd == "tune_info") return tune_info();

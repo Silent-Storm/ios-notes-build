@@ -76,15 +76,16 @@
     // What was said long ago and fits what he says now, word for word. Everything they ever wrote is searched; only what is not on the page any more is brought.
     string remembered(const string & text, long long from) {
         if (guard() == 2 || trim(text).empty()) return "";
+        string known; { auto q_ = stems(text); for (auto & w : stems("صوره صورتي صوري معي عندي بدي هسا اليوم رحت رايح اجيت شو كيف وين")) q_.erase(w); double top = 0; if (!q_.empty()) for (auto & x : setting("his_pics", json::array())) { const string a = x.value("about", ""); size_t n = 0; const auto has = stems(a); for (auto & w : q_) n += has.count(w); if (n && 2 * n >= q_.size() && (double) n > top) { top = (double) n; known = "# بتعرف من صوره: " + cut(calm(a), 160) + ".\n"; } } }
         static const std::set<string> light = stems("معي عندي بدي اشي ولا لسا يعني طيب ماشي تمام اه آه حبيبتي حبيبي والله هيك هون هناك وين بتتذكري فاكره تتذكري حكيتلك قلتلك قلت حكيت بحكي بعرف بتعرفي عملت اعمل بعمل صار يصير رح راح منيح حلو يوم مبارح امبارح بكرا");
-        auto q = stems(text); for (auto & w : light) q.erase(w); if (q.empty()) return "";
+        auto q = stems(text); for (auto & w : light) q.erase(w); if (q.empty()) return known;
         const bool asks = says(text, {"بتتذكر*", "تتذكر*", "فاكره", "متذكره", "حكيتلك", "قلتلك", "خبرتك"});
         struct old { long long id; int mine; string text; long long at; std::set<string> has; };
         static thread_local vector<old> all; static thread_local const void * whose = nullptr; static thread_local string stamp;
         auto edge = run("SELECT count(*) n, coalesce(max(id),0) m, coalesce(sum(length(text)),0) l FROM message WHERE id<? AND kind!='later'", {from})[0]; const string st = edge.dump();
         if (whose != this || stamp != st) { all.clear(); whose = this; stamp = st;
             for (auto & r : run("SELECT id, mine, text, at, media, extra FROM message WHERE id<? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY id DESC LIMIT 40000", {from})) { r["reply_to"] = nullptr; string t = on_page(r); if (t.empty()) continue; for (char & c : t) if (c == '\n') c = ' '; all.push_back({r["id"], r["mine"].get<int>(), t, r["at"], stems(t)}); } std::reverse(all.begin(), all.end()); }
-        if (all.empty()) return "";
+        if (all.empty()) return known;
         std::map<string, int> often; for (auto & m : all) for (auto & w : q) often[w] += (int) m.has.count(w);
         double whole = 0; auto worth_ = [&](const string & w) { return std::log(1.0 + (double) (all.size() + 20) / (1.0 + often[w])); }; for (auto & w : q) if (often[w]) whole += worth_(w); // a word never said before says nothing
         const int rare = std::max(3, (int) all.size() / 150);
@@ -98,25 +99,29 @@
             string part = string(all[i].mine ? "هو حكى" : "هي حكت") + " «" + cut(all[i].text, 140) + "»"; used.insert(i);
             if (i + 1 < all.size() && all[i + 1].mine != all[i].mine && all[i + 1].at - all[i].at < 1800 && !barred(all[i + 1].text)) { part += string(all[i + 1].mine ? "، وهو حكى" : "، وهي حكت") + " «" + cut(all[i + 1].text, 90) + "»"; used.insert(i + 1); }
             o += "# بتتذكر من " + ago(today - local(all[i].at, off).daynum) + ": " + part + ".\n"; ++n; }
-        return o;
+        return known + o;
     }
     struct sheet { string text; bool special; json stops; };
     // hint: what is happening, when she writes first (a reminder she promised, a song she found). It is told as a fact, never as an order.
     sheet write_page(bool raw, bool first, const string & hint, long long at) {
         const bool child = guard() == 2; const long long from = page_from(true);
-        auto rows = run("SELECT id, mine, text, at, media, extra, reply_to FROM message WHERE id>=? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY at, id", {from});
+        auto rows = run("SELECT id, mine, text, at, media, extra, reply_to, reaction FROM message WHERE id>=? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY at, id", {from});
         const string head = child ? "ولد صغير ماسك التلفون." : when_line(rows.empty() ? at : rows[0]["at"].get<long long>()) + "." + known_line();
         const string him = "هو:", me = her_name + ":"; string o; long long before = rows.empty() ? at : rows[0]["at"].get<long long>();
         long long ask = -1; string asked; for (auto it = rows.rbegin(); it != rows.rend() && (*it)["mine"] == 1; ++it) { ask = (*it)["id"]; asked = on_page(*it) + "\n" + asked; }
         const string old_ = child || ask < 0 ? "" : remembered(asked, from);
         if (raw) {
-            o = "# " + head + "\n";
+            o = "# " + head + "\n"; string touch;
             for (auto & r : rows) {
                 if (r["id"] == ask) o += old_;
                 const long long t = r["at"]; if (t - before > 4 * 3600) o += "# " + when_line(t) + ".\n"; before = t;
-                string say = on_page(r); if (say.empty()) continue; if (&r == &rows.back() && r["mine"] == 1 && asks_time(r["text"])) o += "# الساعة " + spoken_time(local(now, off)) + ".\n"; for (char & c : say) if (c == '\n') c = ' ';
+                string say = on_page(r); if (r["mine"] == 0 && !touch.empty()) { say = "(تفاعل: " + touch + ")" + (say.empty() ? "" : " " + say); touch.clear(); } else if (!touch.empty()) { o += me + " (تفاعل: " + touch + ")\n"; touch.clear(); }
+                if (r["mine"] == 1 && !r["reaction"].is_null()) touch = calm(r["reaction"]); // what she put on his words stands before what she says next
+                if (say.empty()) continue; if (&r == &rows.back() && r["mine"] == 1 && asks_time(r["text"])) o += "# الساعة " + spoken_time(local(now, off)) + ".\n"; for (char & c : say) if (c == '\n') c = ' ';
                 o += (r["mine"] == 1 ? him : me) + " " + say + "\n";
+                if (r["mine"] == 0 && !r["reaction"].is_null()) o += him + " (تفاعل: " + calm(r["reaction"]) + ")\n"; // and what he put on hers
             }
+            if (!touch.empty()) o += me + " (تفاعل: " + touch + ")\n";
             if (first && (!hint.empty() || at - before > 4 * 3600)) o += "# " + when_line(at) + "." + (hint.empty() ? "" : " " + calm(hint)) + "\n";
             return {o + me, false, {"\n" + him, "\n#", "\n\n"}};
         }
@@ -158,6 +163,28 @@
         string c, w; int k = 0; std::set<string> had; for (char ch : colors + ",") { if (isalpha((unsigned char) ch)) { w += (char) tolower(ch); continue; } auto f = say.find(w); if (f != say.end() && had.insert(f->second).second && k < 3) { c += (k++ ? " و" : "") + f->second; } w.clear(); }
         return cut(calm(ar), 200) + (c.empty() ? "" : "، ألوانها " + c);
     }
+    static string colour(const string & word) {
+        static const std::map<string, string> all = [] { std::map<string, string> m; for (auto & x : vector<vector<const char *>>{{"أحمر", "حمرا", "حمراء", "حمر"}, {"أخضر", "خضرا", "خضراء", "خضر"}, {"أزرق", "زرقا", "زرقاء", "زرق"}, {"أصفر", "صفرا", "صفراء", "صفر"}, {"أبيض", "بيضا", "بيضاء", "بيض"}, {"أسود", "سودا", "سوداء", "سود"}, {"بني", "بنية"}, {"رمادي", "رمادية", "سكني"}, {"برتقالي", "برتقالية"}, {"بنفسجي", "بنفسجية", "موف"}, {"زهري", "زهرية"}, {"بيج"}, {"فضي", "فضية"}, {"ذهبي", "ذهبية"}, {"كحلي", "كحلية"}, {"تركواز"}}) for (auto y : x) m[plain(y)] = x[0]; return m; }();
+        const string p = plain(word); auto f = all.find(p); if (f == all.end() && p.rfind("و", 0) == 0) f = all.find(p.substr(strlen("و"))); if (f == all.end() && p.rfind("ال", 0) == 0) f = all.find(p.substr(strlen("ال"))); return f == all.end() ? "" : f->second;
+    }
+    static string first_colour(const string & t) { string last; for (auto & w : words(t)) { if (const string c = colour(w); !c.empty() && last != "مش" && last != "مو" && last != "ولا") return c; last = plain(w); } return ""; }
+    static string no_colours(string t) {
+        for (size_t a; (a = t.find("، ألوانها ")) != string::npos;) { size_t z = t.find("، ", a + 2); t.erase(a, z == string::npos ? string::npos : z - a); }
+        std::istringstream in(t); string w, o; while (in >> w) { string end; for (auto x : {"،", ".", ","}) if (w.size() > strlen(x) && w.compare(w.size() - strlen(x), string::npos, x) == 0) end = x; if (!colour(w).empty()) { if (!end.empty() && !o.empty()) o += end; continue; } o += (o.empty() ? "" : " ") + w; } return o;
+    }
+    // He puts her right after she looked: "لا، هاد أصفر", "هاي قطة مش كلب". What is kept with the picture follows his word.
+    void correct_picture(long long id, const string & text) {
+        if (words(text).size() > 8 || text.find("؟") != string::npos) return;
+        auto p = run("SELECT id, at, extra FROM message WHERE mine=1 AND media='photo' AND id<? AND kind!='later' ORDER BY id DESC LIMIT 1", {id}); if (p.empty() || p[0]["extra"].is_null() || now - p[0]["at"].get<long long>() > 1800) return;
+        if (run("SELECT count(*) n FROM message WHERE id>? AND id<?", {p[0]["id"], id})[0]["n"].get<int>() > 10) return;
+        const string about = json::parse(p[0]["extra"].get<string>()).value("about", ""); if (about.empty()) return;
+        const string c = first_colour(text); const bool puts_right = says(text, {"لا", "مش", "مو", "قصدي", "غلط", "لونه", "لونها", "هاد", "هاي"});
+        if (!c.empty() && puts_right) { tell_about(p[0]["id"], [&](json & x) { x["about"] = no_colours(about) + "، لونها " + c; }); return; }
+        vector<string> w; { std::istringstream in(text); string y; while (in >> y) { for (auto x : {"،", ".", "!", ","}) if (y.size() > strlen(x) && y.compare(y.size() - strlen(x), string::npos, x) == 0) y.resize(y.size() - strlen(x)); w.push_back(y); } } size_t k = 0; while (k < w.size() && plain(w[k]) != "مش" && plain(w[k]) != "مو") ++k; if (k + 1 >= w.size()) return;
+        const string wrong = w[k + 1]; string right; for (size_t i = 0; i < w.size(); ++i) if (i != k && i != k + 1 && !says(w[i], {"لا", "هاي", "هاد", "هادي", "قصدي", "هدول", "يا", "حبيبتي"})) right += (right.empty() ? "" : " ") + w[i];
+        if (right.empty() || !stems(about).count(stem(plain(wrong)))) return;
+        tell_about(p[0]["id"], [&](json & x) { std::istringstream in(about); string y, o; bool put = false; while (in >> y) { if (stem(plain(y)) == stem(plain(wrong))) { if (!put) o += (o.empty() ? "" : " ") + right; put = true; continue; } o += (o.empty() ? "" : " ") + y; } x["about"] = o; });
+    }
     // written: what the phone read on it. like: a picture he once gave a name, and this one resembles it.
     static string dressed(string about, const json & q) {
         string w = calm(q.value("written", "")); for (char & c : w) if (c == '\n') c = ' '; if (words(w).size() && decode(w).size() > 2) about += "، ومكتوب عليها «" + cut(w, 160) + "»";
@@ -181,6 +208,7 @@
         if (kind == "warm") { sheet s = write_page(q.value("raw", true), false, "", now); const string end = s.special ? string("<|turn>model\n") : her_name + ":"; s.text.resize(s.text.size() - end.size()); return {{"waiting", true}, {"text", s.text}, {"special", s.special}}; }
         if (kind == "sample") { sheet s = write_page(q.value("raw", true), false, "", now); const string end = s.special ? string("<|turn>model\n") : her_name + ":"; s.text.resize(s.text.size() - end.size()); s.text += (s.special ? "<|turn>user\n" + calm(q.at("text")) + "<turn|>\n" : "هو: " + calm(q.at("text")) + "\n") + end; return {{"waiting", true}, {"text", s.text}, {"special", s.special}, {"stops", s.stops}, {"limit", 80}}; }
         const bool first = kind != "reply", raw = q.value("raw", true); const long long at = q.value("at", now);
+        if (!first) { auto l = run("SELECT id, mine FROM message WHERE at<=? AND kind!='later' ORDER BY id DESC LIMIT 1", {now}); if (!l.empty() && l[0]["mine"] == 1 && setting("touched", 0) == l[0]["id"]) return {{"waiting", false}}; } // she answered it with a sign, and that was all she wanted
         const string text = unanswered(); if (!first && text.empty()) { auto l = run("SELECT mine FROM message WHERE at<=? AND kind!='later' ORDER BY at DESC, id DESC LIMIT 1", {now}); if (l.empty() || l[0]["mine"] != 1) return {{"waiting", false}}; }
         if (first && guard() == 2) return {{"waiting", false}};
         const sheet s = write_page(raw, first, q.value("hint", ""), at); const string w = wants(text);
@@ -195,6 +223,10 @@
         return t;
     }
     // What she wrote, cut into messages. Not a word is changed. A sentence is left out only for one of the three limits.
+    static string one_emoji(const string & t) { // the first whole one, with its skin and its joined parts
+        const auto v = decode(t); std::vector<uint32_t> o; for (size_t i = 0; i < v.size(); ++i) { if (o.empty()) { if (is_emoji(v[i]) || (v[i] >= 0x1F1E6 && v[i] <= 0x1F1FF)) o.push_back(v[i]); continue; }
+            const bool flag = v[i] >= 0x1F1E6 && v[i] <= 0x1F1FF && o.size() == 1 && o[0] >= 0x1F1E6 && o[0] <= 0x1F1FF; if (v[i] == 0xFE0F || v[i] == 0x200D || (v[i] >= 0x1F3FB && v[i] <= 0x1F3FF) || o.back() == 0x200D || flag) o.push_back(v[i]); else break; }
+        while (!o.empty() && o.back() == 0x200D) o.pop_back(); return encode({o.begin(), o.end()}); }
     // (ضحكة) or (بهدوء) before her words is how she says them. It is not shown; it stays with the message, for her page and for her voice.
     static bool a_feeling(const string & t) { return t.find(':') == string::npos && words(t).size() && words(t).size() <= 3 && says(t, {"ضحكه", "بتضحك", "بضحك", "ضاحكه", "هدوء", "بهدوء", "هاديه", "همس", "بهمس", "بتهمس", "زعلانه", "بزعل", "زعل", "دلع", "بدلع", "معصبه", "بعصبيه", "عصبيه", "بتبكي", "ببكي", "بكي", "بكا", "خجل", "بخجل", "خجلانه", "خجوله", "حنان", "بحنان", "شوق", "بشوق", "فرح", "بفرح", "فرحانه", "مبسوطه", "تنهيده", "بتتنهد", "نعسانه", "بتعب", "تعبانه", "خايفه", "بخوف", "بحزن", "حزينه"}); }
     json raw_done(const json & q) {
@@ -207,8 +239,9 @@
             string words_, feel; for (size_t i = 0; i < line.size();) { // (اغنية: ...) (صورة: ...) (صوت) are things she does
                 if (line[i] == '(') { const size_t z = line.find(')', i); if (z != string::npos) {
                     const string in_ = trim(line.substr(i + 1, z - i - 1)); const size_t c = in_.find(':'); const string k = plain(c == string::npos ? in_ : in_.substr(0, c)), v = c == string::npos ? "" : trim(in_.substr(c + 1));
-                    const string kind = k == "اغنيه" ? "song" : k == "صوره بروفايل" ? "face" : k == "صوره" ? "photo" : k == "صوت" ? "voice" : k == "فيديو" ? "video" : k == "بحث" ? "search" : k == "اتصال" ? "call" : "";
+                    const string kind = k == "اغنيه" ? "song" : k == "صوره بروفايل" ? "face" : k == "صوره" ? "photo" : k == "صوت" ? "voice" : k == "فيديو" ? "video" : k == "بحث" ? "search" : k == "اتصال" ? "call" : k == "تفاعل" ? "react" : "";
                     if (kind.empty() && a_feeling(in_)) { feel += (feel.empty() ? "" : "، ") + in_; i = z + 1; continue; }
+                    if (kind == "react") { const string e = one_emoji(v); if (!e.empty() && guard() != 2) marks.push_back({{"kind", "react"}, {"what", e}}); i = z + 1; continue; }
                     if (!kind.empty()) { if (guard() != 2) marks.push_back({{"kind", kind}, {"what", v}}); i = z + 1; continue; } } }
                 words_ += line[i++];
             }

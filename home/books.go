@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -129,11 +130,14 @@ func remarks(text string) []M {
 				if says(l.text, "انا تعبان", "انا زعلان", "انا جوعان", "انا نعسان", "انا مبسوط", "انا رايح", "انا جاي", "انا مشغول", "كنت نايم", "انا قاعد") > 0 {
 					add(l.at, "هي بتحكي عن حالها بالمذكر.")
 				}
-				if says(l.text, "سوف", "لماذا", "هل", "ماذا", "الان", "ايضا", "لكن", "ليس", "اريد", "سأ*", "كيف حالك", "الذي", "التي", "حسنا") > 0 {
+				if says(l.text, "سوف", "لماذا", "هل", "ماذا", "الان", "ايضا", "لكن", "ليس", "اريد", "سأكون", "سأذهب", "سأفعل", "كيف حالك", "الذي", "التي", "حسنا") > 0 {
 					add(l.at, "في كلمة فصحى بحكيها. إذا قصدك، اتركها.")
 				}
-				if describesAct(l.text) {
-					add(l.at, "هاي ما رح تطلع بالتطبيق (وصف صريح)، فتعليمها تعب عالفاضي.")
+				if why := barred(l.text); why != "" {
+					add(l.at, "ما رح تطلع بالتطبيق: "+why+". السطر بيضل بكتابك زي ما هو.")
+					if len(o) > 0 {
+						o[len(o)-1]["stop"] = l.text
+					}
 				}
 			}
 		}
@@ -145,6 +149,16 @@ func remarks(text string) []M {
 		}
 		seen[key] = c[0].at
 	}
+	had := map[int]bool{}
+	for _, x := range o {
+		had[x["line"].(int)] = true
+	}
+	for _, x := range append(swapped(text), against(text)...) {
+		if len(o) < 60 && !had[x["line"].(int)] {
+			o = append(o, x)
+		}
+	}
+	sort.SliceStable(o, func(i, j int) bool { return o[i]["line"].(int) < o[j]["line"].(int) })
 	return o
 }
 
@@ -350,3 +364,5 @@ func init() {
 		return M{"text": t, "about": n}, nil
 	}
 }
+
+func year() int { return time.Now().Year() }

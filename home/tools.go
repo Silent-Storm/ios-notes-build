@@ -31,10 +31,10 @@ const hf = "https://huggingface.co/"
 
 var tools = []Tool{
 	{"draw", "الرسام", "draw.gguf", "draw.gguf", hf + "unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf", 2_580_000_000},
-	{"read", "قارئ المشاهد", "read.gguf", "read.gguf", hf + "unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", 2_500_000_000},
+	{"read", "قارئ المشاهد والبرومبت", "read.gguf", "read.gguf", hf + "unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", 2_500_000_000},
 	{"vae", "ألوان الرسام", "vae.safetensors", "vae.safetensors", hf + "Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors", 336_000_000},
 	{"ears", "السمع للتلفون", "ears.bin", "ears.bin", hf + "ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", 574_000_000},
-	{"eyes", "العيون للتلفون", "eyes.gguf", "eyes.gguf", hf + "unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf", 986_000_000},
+	{"eyes", "العيون", "eyes.gguf", "eyes.gguf", hf + "unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf", 986_000_000},
 }
 
 var loading = map[string]float64{}
@@ -87,7 +87,8 @@ func program(name string) string {
 type speaker_ struct {
 	sync.Mutex
 	cmd *exec.Cmd
-	num int
+	num int // 0 none, -1 the reader of scenes, else her brain
+	eye bool
 	end chan struct{}
 }
 
@@ -103,10 +104,11 @@ func (s *speaker_) stop() {
 	s.cmd, s.num = nil, 0
 }
 
+const reader = -1
 const mouthAt = "http://127.0.0.1:47113"
 
-func (s *speaker_) ready(num int) error {
-	if s.cmd != nil && s.num == num {
+func (s *speaker_) ready(num int, eye bool) error {
+	if s.cmd != nil && s.num == num && (s.eye || !eye) {
 		select {
 		case <-s.end:
 			s.cmd = nil
@@ -123,8 +125,15 @@ func (s *speaker_) ready(num int) error {
 	if v := os.Getenv("HOME_BRAIN"); v != "" {
 		file = v
 	}
+	if num == reader {
+		file = path("الملفات الكبيرة", "read.gguf")
+	}
 	readAhead(file)
 	c := exec.Command(p, "-m", file, "--host", "127.0.0.1", "--port", "47113", "-c", "4096", "-np", "1", "--no-webui", "-t", fmt.Sprint(threads()))
+	if eye {
+		c.Args = append(c.Args, "--mmproj", path("الملفات الكبيرة", "eyes.gguf"), "--image-max-tokens", "280")
+		c.Env = append(os.Environ(), "LLAMA_MEDIA_MARKER=<__media__>")
+	}
 	c.Dir = filepath.Dir(p)
 	quiet(c)
 	if f, err := os.Create(path("ملفات البرنامج", "talk-log.txt")); err == nil {
@@ -133,7 +142,7 @@ func (s *speaker_) ready(num int) error {
 	if err := c.Start(); err != nil {
 		return say("ما قدرت أشغّل عقلها. يمكن مضاد الفيروسات مانع «أدوات». شوف «إذا علقت».")
 	}
-	s.cmd, s.num, s.end = c, num, make(chan struct{})
+	s.cmd, s.num, s.eye, s.end = c, num, eye, make(chan struct{})
 	end := s.end
 	go func() { c.Wait(); close(end) }()
 	for i := 0; i < 1800; i++ {
@@ -226,9 +235,11 @@ func init() {
 		if num == 0 && os.Getenv("HOME_BRAIN") == "" {
 			return nil, say("لسا ما في عقل متدرّب. أول إشي كتاب، وبعده تدريب.")
 		}
+		eyeStop.Store(true)
 		mouth.Lock()
 		defer mouth.Unlock()
-		if err := mouth.ready(num); err != nil {
+		lastTalk = time.Now()
+		if err := mouth.ready(num, false); err != nil {
 			return nil, err
 		}
 		if yes(q, "open") {

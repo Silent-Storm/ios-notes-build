@@ -371,6 +371,7 @@ final class ChatModel: ObservableObject {
         guard (try? await quiet.open(path: file.path, graphics: false)) != nil else { return }
         let w = await write(owed ? "reply" : "first", hint: ["two", "photo"].contains(task["kind"] as? String ?? "") ? "" : task["hint"] as? String ?? "", with: quiet)
         await quiet.close()
+        if !active, owed, let w, let e = sign(w), w.parts.isEmpty { _ = try? mind.call("seen"); Notices.shared.plan(id: 900_000_000 + Int(Date().timeIntervalSince1970) % 1_000_000, text: "\(e) على رسالتك", at: Int(Date().timeIntervalSince1970) + 2); return }
         guard !active, let w, !w.parts.isEmpty else { return }
         if owed { _ = try? mind.call("seen") }
         let at = Int(Date().timeIntervalSince1970) + 2
@@ -513,6 +514,23 @@ final class ChatModel: ObservableObject {
     var herProfile: [String: String] { (try? mind.call("profile"))?["hers"] as? [String: String] ?? [:] }
     /// What came from the computer.
     func take(_ kind: String, _ value: Any) { _ = try? mind.call(kind == "words" ? "limits" : "profile", [kind == "words" ? "words" : "hers": value]); objectWillChange.send() }
+    /// Pictures of his own from the computer: she knows them by what stands under them.
+    func take(his picture: Data, id: String) { try? picture.write(to: Media.url("mine-\(id).jpg"), options: .atomic) }
+    func take(hisList l: [JSON]) {
+        let keep = Set(l.compactMap { $0["file"] as? String })
+        for f in hisPictures() where !keep.contains(f.file) { try? FileManager.default.removeItem(at: Media.url(f.file)) }
+        _ = try? mind.call("his_pics", ["list": l]); objectWillChange.send()
+    }
+    func hisPictures() -> [(file: String, about: String)] { ((try? mind.call("his_list"))?["list"] as? [JSON] ?? []).compactMap { r in (r["file"] as? String).map { ($0, r["about"] as? String ?? "") } } }
+    func take(abouts l: [JSON]) { _ = try? mind.call("album_abouts", ["list": l]) }
+    /// Pictures that came without a word under them: she looks at them when nothing else is going on, and what she saw goes back to the computer, where he may change it.
+    private func lookAtNew() async {
+        for r in (try? mind.call("album_blank"))?["files"] as? [JSON] ?? [] {
+            guard !Task.isCancelled, phase == .ready, active, !inCall, answering == nil, Cool.level < 2, let f = r["file"] as? String, let image = UIImage(contentsOfFile: Media.url(f).path), let about = await describe(image) else { return }
+            _ = try? mind.call("album_abouts", ["list": [["file": f, "about": about]]]); Home.shared.saw(f, about)
+            guard await pause(4) else { return }
+        }
+    }
     func take(picture: Data, about: String, id: String) {
         let name = "home-\(id).jpg"; guard (try? picture.write(to: Media.url(name), options: .atomic)) != nil else { return }
         _ = try? mind.call("album_add", ["file": name, "about": about, "tag": "home"]); countAlbum()
@@ -615,6 +633,7 @@ final class ChatModel: ObservableObject {
         let start = Date()
         guard let w = await write("reply") else { return }
         if w.status == ROOM_TOO_LONG { problem = "رسالتك أطول من اللازم، قسّمها."; return }
+        sign(w)
         guard !w.parts.isEmpty || !w.marks.isEmpty else { hint = Hint(text: "ما طلع الرد هالمرة.", fix: .again); return }
         lastAnswer = Date().timeIntervalSince(start)
         do {
@@ -649,6 +668,12 @@ final class ChatModel: ObservableObject {
             }
             settleLater()
         } catch { problem = error.localizedDescription }
+    }
+
+    /// The sign she wrote for his message: any emoji, and only when she wrote one.
+    @discardableResult private func sign(_ w: Words) -> String? {
+        guard !child, let e = w.marks.first(where: { $0["kind"] as? String == "react" })?["what"] as? String, !e.isEmpty else { return nil }
+        _ = try? mind.call("touch", ["emoji": e]); withAnimation { refresh() }; return e
     }
 
     /// She writes without commas; her voice still has to breathe. Only what the voice reads is touched.
@@ -879,6 +904,8 @@ final class ChatModel: ObservableObject {
         do {
             if !own, (try mind.call("learn"))["none"] as? Bool == false { _ = await remember() } // with her own brain everything he said is found again by itself, when it fits
             guard !Task.isCancelled, Cool.level < 3 else { return } // very hot: the rest can wait
+            await lookAtNew()
+            guard !Task.isCancelled else { return }
             await wordPlans()
             guard !Task.isCancelled else { return }
             nudgeLater()

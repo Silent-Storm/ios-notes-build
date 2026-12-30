@@ -146,16 +146,22 @@ func pack() ([]item, error) {
 	if b := brain(st.Send); b != nil {
 		add("brain", fmt.Sprintf("brain-%d", b.Num), "", brainFile(b.Num), nil, M{"num": b.Num})
 	}
-	here := []string{}
+	here, his := []M{}, []M{}
 	for _, p := range st.Pics {
 		if p.State == "yes" || p.State == "sent" {
-			here = append(here, "home-"+p.ID+".jpg")
+			here = append(here, M{"file": "home-" + p.ID + ".jpg", "about": p.About})
 			if b := jpegOf(path("الصور", p.File), 1280); b != nil {
 				add("picture", p.ID, "", "", b, M{"about": p.About, "secret": p.Secret})
 			}
 		}
 	}
-	add("album", "album", "", "", j(here), nil) // what he took away here goes away there too, unless she already sent it
+	for _, p := range st.Mine {
+		if b := jpegOf(path("صوري", p.File), 1000); b != nil {
+			his = append(his, M{"file": "mine-" + p.ID + ".jpg", "about": p.About})
+			add("mine", p.ID, "", "", b, nil)
+		}
+	}
+	add("album", "album", "", "", j(M{"album": here, "mine": his}), nil) // what he took away here goes away there too, unless she already sent it
 	for _, t := range tools {
 		for _, k := range st.Parts {
 			if k == t.Key && toolReady(k) {
@@ -244,15 +250,16 @@ func servePhone() {
 			return
 		}
 		var x struct {
-			App     string                      `json:"app"`
-			Brain   int                         `json:"brain"`
-			Got     int64                       `json:"got"`
-			Held    []any                       `json:"held"`
-			Left    int                         `json:"left"`
-			Refused string                      `json:"refused"`
-			Wishes  []struct{ ID, Text string } `json:"wishes"`
-			Took    []string                    `json:"took"`
-			Given   []string                    `json:"given"`
+			App     string                         `json:"app"`
+			Brain   int                            `json:"brain"`
+			Got     int64                          `json:"got"`
+			Held    []any                          `json:"held"`
+			Left    int                            `json:"left"`
+			Refused string                         `json:"refused"`
+			Wishes  []struct{ ID, Text string }    `json:"wishes"`
+			Seen    []struct{ File, About string } `json:"seen"`
+			Took    []string                       `json:"took"`
+			Given   []string                       `json:"given"`
 		}
 		json.Unmarshal(t, &x)
 		mu.Lock()
@@ -270,6 +277,14 @@ func servePhone() {
 		list := []Wish{}
 		for _, y := range x.Wishes {
 			list = append(list, Wish{ID: y.ID, Text: y.Text})
+		}
+		for _, y := range x.Seen { // her eyes on the phone, for pictures that went without a word
+			id := strings.TrimSuffix(y.File[strings.Index(y.File, "-")+1:], ".jpg")
+			for _, p := range append(append([]*Pic{}, st.Pics...), st.Mine...) {
+				if p.ID == id && p.About == "" && p.By == "" {
+					p.About, p.By, p.Saw = y.About, "eye", y.About
+				}
+			}
 		}
 		o, _ := json.Marshal(wishesFrom(list, x.Took, x.Given))
 		save()

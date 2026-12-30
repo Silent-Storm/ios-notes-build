@@ -113,7 +113,7 @@ final class Home: ObservableObject {
                 let n = try JSONDecoder().decode(News.self, from: await ask("/m", quick: true)); news = n; far = false
                 let new = (n.items ?? []).filter(missing); var w: [String] = []
                 if let b = new.first(where: { $0.kind == "brain" }) { w.append("عقل \(b.meta?.num ?? 0)") }
-                let p = new.filter { $0.kind == "picture" }.count; if p > 0 { w.append(p == 1 ? "صورة" : p == 2 ? "صورتين" : p < 11 ? "\(p) صور" : "\(p) صورة") }
+                let p = new.filter { ["picture", "mine"].contains($0.kind) }.count; if p > 0 { w.append(p == 1 ? "صورة" : p == 2 ? "صورتين" : p < 11 ? "\(p) صور" : "\(p) صورة") }
                 if new.contains(where: { $0.kind == "part" }) { w.append("ملفات كبيرة") }
                 if new.contains(where: { ["profile", "face", "words", "album"].contains($0.kind) }) { w.append("تغييرات صغيرة") }
                 waiting = w
@@ -133,7 +133,7 @@ final class Home: ObservableObject {
             defer { UIApplication.shared.isIdleTimerDisabled = false; doing = nil; work = nil }
             do {
                 let n = try JSONDecoder().decode(News.self, from: await ask("/m")); news = n; far = false
-                let order = ["profile", "words", "face", "album", "picture", "part", "brain"]
+                let order = ["profile", "words", "face", "picture", "mine", "album", "part", "brain"]
                 let new = (n.items ?? []).filter(missing).sorted { (order.firstIndex(of: $0.kind) ?? 9) < (order.firstIndex(of: $1.kind) ?? 9) }
                 let need = new.map(\.size).reduce(0, +), free = (try? Self.folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
                 guard free > need + 700_000_000 else { throw MindError(errorDescription: "المساحة ما بتكفي. لازم يكون فاضي \(Device.gigabytes(UInt64(need + 700_000_000))).") }
@@ -145,7 +145,7 @@ final class Home: ObservableObject {
     }
 
     private func bring(_ x: Item) async throws {
-        doing = ["brain": "عقلها الجديد", "picture": "صورها", "part": "ملفات كبيرة", "face": "وجهها"][x.kind] ?? "تفاصيل صغيرة"; part = 0
+        doing = ["brain": "عقلها الجديد", "picture": "صورها", "mine": "صورك", "part": "ملفات كبيرة", "face": "وجهها"][x.kind] ?? "تفاصيل صغيرة"; part = 0
         let file = Self.folder.appending(path: x.sha.prefix(24) + ".part")
         if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
         let h = try FileHandle(forWritingTo: file); defer { try? h.close() }
@@ -174,7 +174,11 @@ final class Home: ObservableObject {
         case "words": if let j = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON { chat.take("words", j) }
         case "face": try? FileManager.default.removeItem(at: Self.facePicture); try FileManager.default.moveItem(at: file, to: Self.facePicture); HerFace.fresh(); chat.objectWillChange.send()
         case "picture": let d = try Data(contentsOf: file); if Self.oneFace(d) { chat.take(picture: d, about: x.meta?.about ?? "", id: x.id) }
-        case "album": if let l = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String] { chat.keepPictures(l) }
+        case "album": if let j = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON { // what stays, and what stands under each
+            if let l = j["album"] as? [JSON] { chat.keepPictures(l.compactMap { $0["file"] as? String }); chat.take(abouts: l) }
+            if let l = j["mine"] as? [JSON] { chat.take(hisList: l) }
+        }
+        case "mine": chat.take(his: try Data(contentsOf: file), id: x.id)
         case "part":
             let to = place(x); try? FileManager.default.removeItem(at: to); try FileManager.default.moveItem(at: file, to: to)
             PartsStore.shared.refresh()
@@ -200,6 +204,9 @@ final class Home: ObservableObject {
     /// What she wanted to send and does not have. The painter is on the computer; the wish stays here until its picture is in the chat.
     private(set) var wishes: [[String: String]] { get { UserDefaults.standard.array(forKey: "home.wishes") as? [[String: String]] ?? [] } set { UserDefaults.standard.set(newValue, forKey: "home.wishes") } }
     private var took: [String] { get { UserDefaults.standard.stringArray(forKey: "home.took") ?? [] } set { UserDefaults.standard.set(newValue, forKey: "home.took") } }
+    /// What her eyes saw in pictures that had nothing written under them.
+    private var saws: [String: String] { get { UserDefaults.standard.dictionary(forKey: "home.saws") as? [String: String] ?? [:] } set { UserDefaults.standard.set(newValue, forKey: "home.saws") } }
+    func saw(_ file: String, _ about: String) { saws[file] = about }
     private var waitingFor: Task<Void, Never>?
     func wish(_ text: String) {
         if !text.isEmpty, wishes.contains(where: { $0["text"] == text }) { wait(); return }
@@ -224,10 +231,11 @@ final class Home: ObservableObject {
 
     private func tell() async {
         let sent = took
-        let j: JSON = ["wishes": wishes, "took": sent, "given": ChatModel.shared.givenPictures(), "refused": ModelStore.shared.refused ?? "", "app": ChatModel.version, "brain": ModelStore.shared.ownNumber, "got": UserDefaults.standard.integer(forKey: "home.release"), "held": ChatModel.shared.held(), "left": ChatModel.shared.albumReady]
+        let seen = saws
+        let j: JSON = ["seen": seen.map { ["file": $0.key, "about": $0.value] }, "wishes": wishes, "took": sent, "given": ChatModel.shared.givenPictures(), "refused": ModelStore.shared.refused ?? "", "app": ChatModel.version, "brain": ModelStore.shared.ownNumber, "got": UserDefaults.standard.integer(forKey: "home.release"), "held": ChatModel.shared.held(), "left": ChatModel.shared.albumReady]
         if let d = try? JSONSerialization.data(withJSONObject: j) {
             guard let back = try? await ask("/say", body: d, quick: true) else { return }
-            took = took.filter { !sent.contains($0) }
+            took = took.filter { !sent.contains($0) }; saws = saws.filter { seen[$0.key] != $0.value }
             if let r = try? JSONDecoder().decode(Ready.self, from: back) { await bringWishes(r) }
             if !took.isEmpty { await tell() } // the picture is in the chat: the computer hears it at once
         }

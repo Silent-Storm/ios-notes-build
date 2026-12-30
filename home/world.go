@@ -50,6 +50,9 @@ type Pic struct {
 	Given  bool   `json:"given"`  // she sent it to him
 	Made   *Card  `json:"made,omitempty"`
 	Wish   string `json:"wish,omitempty"`
+	By     string `json:"by"`            // whose words stand under it: me, eye, scene
+	Saw    string `json:"saw,omitempty"` // what her eyes saw, when they looked
+	Ask    string `json:"ask,omitempty"` // the prompt it came from
 	At     int64  `json:"at"`
 }
 
@@ -176,6 +179,7 @@ func (c *Card) about() string {
 // ---- painting, one after the other ----
 
 type order struct {
+	ask    *Prompt
 	card   Card
 	secret bool
 	wish   string
@@ -223,6 +227,9 @@ func paintLoop() {
 		mu.Lock()
 		p, refs := o.card.picture()
 		about := o.card.about()
+		if o.ask != nil {
+			p, refs, about = o.ask.Full, o.ask.files(), o.ask.About
+		}
 		if w := wish(o.wish); w != nil {
 			w.State = "painting"
 		}
@@ -242,8 +249,20 @@ func paintLoop() {
 		brushMu.Unlock()
 		if err == nil {
 			mu.Lock()
+			if o.ask != nil && o.ask.Subject != "her" { // a room or clothes of hers: it goes among her things
+				id := strings.TrimSuffix(name, ".png")
+				if os.Rename(path("الصور", name), path("عالمها", name)) == nil {
+					st.World = append(st.World, &Thing{ID: id, Section: o.ask.Section, Name: o.ask.About, File: name})
+					save()
+				}
+				mu.Unlock()
+				continue
+			}
 			c := o.card
-			x := &Pic{ID: strings.TrimSuffix(name, ".png"), Card: c.ID, File: name, About: about, State: map[bool]string{true: "yes", false: "new"}[o.secret], Secret: o.secret, Made: &c, Wish: o.wish, At: time.Now().Unix()}
+			x := &Pic{By: "scene", ID: strings.TrimSuffix(name, ".png"), Card: c.ID, File: name, About: about, State: map[bool]string{true: "yes", false: "new"}[o.secret], Secret: o.secret, Made: &c, Wish: o.wish, At: time.Now().Unix()}
+			if o.ask != nil {
+				x.Ask, x.Made = o.ask.ID, nil
+			}
 			st.Pics = append(st.Pics, x)
 			if w := wish(o.wish); w != nil {
 				w.State, w.Pic = "look", x.ID
@@ -274,6 +293,7 @@ func paint(prompt string, refs []string, out string) error {
 			return say("ملفات الرسام لسا مش كاملة. نزّلها من صفحة «التلفون والملفات».")
 		}
 	}
+	eyeStop.Store(true)
 	mouth.Lock()
 	mouth.stop() // the two do not fit into eight gigabytes together
 	mouth.Unlock()
@@ -382,7 +402,7 @@ func upload(kind string, r *http.Request) (any, error) {
 		name = string(b)
 	}
 	switch kind {
-	case "world", "pic", "swap":
+	case "world", "pic", "swap", "mine", "ref":
 		b, err := io.ReadAll(io.LimitReader(r.Body, 60<<20))
 		if err != nil {
 			return nil, err
@@ -405,17 +425,39 @@ func upload(kind string, r *http.Request) (any, error) {
 					}
 					putAside(p.File)
 					p.File = id + ".jpg"
+					p.Saw = ""
+					if p.By == "eye" {
+						p.By, p.About = "", ""
+					}
 					save()
 					return p, nil
 				}
 			}
 			return nil, say("ما لقيت الصورة.")
 		}
+		if kind == "ref" { // only beside a prompt
+			if err := writeSafe(path("ملفات البرنامج", "مرفقات", id+".jpg"), o.Bytes()); err != nil {
+				return nil, err
+			}
+			return M{"id": "ref:" + id + ".jpg", "file": id + ".jpg", "name": title}, nil
+		}
+		if kind == "mine" {
+			if err := writeSafe(path("صوري", id+".jpg"), o.Bytes()); err != nil {
+				return nil, err
+			}
+			p := &Pic{ID: id, File: id + ".jpg", State: "yes", At: time.Now().Unix()}
+			st.Mine = append(st.Mine, p)
+			save()
+			return p, nil
+		}
 		if kind == "pic" {
 			if err := writeSafe(path("الصور", id+".jpg"), o.Bytes()); err != nil {
 				return nil, err
 			}
 			p := &Pic{ID: id, File: id + ".jpg", About: "", State: "yes", At: time.Now().Unix()}
+			if a := asked(r.URL.Query().Get("ask")); a != nil { // painted elsewhere with a prompt from here
+				p.About, p.By, p.Ask = a.About, "scene", a.ID
+			}
 			st.Pics = append(st.Pics, p)
 			save()
 			return p, nil
@@ -595,6 +637,28 @@ func init() {
 		}
 		return nil, nil
 	}
+	acts["mine"] = func(q M, r *http.Request) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		for i, p := range st.Mine {
+			if p.ID != str(q, "id") {
+				continue
+			}
+			if yes(q, "drop") {
+				os.MkdirAll(path("نسخ احتياطية", "صور محذوفة"), 0o755)
+				os.Rename(path("صوري", p.File), path("نسخ احتياطية", "صور محذوفة", p.File))
+				st.Mine = append(st.Mine[:i], st.Mine[i+1:]...)
+			} else {
+				p.About, p.By = strings.TrimSpace(str(q, "about")), "me"
+				if p.About == "" {
+					p.By, p.Saw = "", ""
+				}
+			}
+			save()
+			return nil, nil
+		}
+		return nil, say("ما لقيتها.")
+	}
 	acts["pic"] = func(q M, r *http.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -610,7 +674,10 @@ func init() {
 					if notAllowed(v) {
 						return nil, say("غيّر الوصف.")
 					}
-					p.About = strings.TrimSpace(v)
+					p.About, p.By = strings.TrimSpace(v), "me"
+					if p.About == "" {
+						p.By, p.Saw = "", "" // left empty, her eyes are asked again
+					}
 				}
 				if v, ok := q["yes"].(bool); ok {
 					p.State = map[bool]string{true: "yes", false: "off"}[v]
