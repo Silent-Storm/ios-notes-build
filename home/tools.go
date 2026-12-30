@@ -35,7 +35,6 @@ var tools = []Tool{
 	{"vae", "ألوان الرسام", "vae.safetensors", "vae.safetensors", hf + "Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors", 336_000_000},
 	{"ears", "السمع للتلفون", "ears.bin", "ears.bin", hf + "ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", 574_000_000},
 	{"eyes", "العيون للتلفون", "eyes.gguf", "eyes.gguf", hf + "unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf", 986_000_000},
-	{"helper", "المساعد الصامت للتلفون", "helper.gguf", "helper.gguf", hf + "unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf", 3_110_000_000},
 }
 
 var loading = map[string]float64{}
@@ -124,6 +123,7 @@ func (s *speaker_) ready(num int) error {
 	if v := os.Getenv("HOME_BRAIN"); v != "" {
 		file = v
 	}
+	readAhead(file)
 	c := exec.Command(p, "-m", file, "--host", "127.0.0.1", "--port", "47113", "-c", "4096", "-np", "1", "--no-webui", "-t", fmt.Sprint(threads()))
 	c.Dir = filepath.Dir(p)
 	quiet(c)
@@ -136,7 +136,7 @@ func (s *speaker_) ready(num int) error {
 	s.cmd, s.num, s.end = c, num, make(chan struct{})
 	end := s.end
 	go func() { c.Wait(); close(end) }()
-	for i := 0; i < 240; i++ {
+	for i := 0; i < 1800; i++ {
 		select {
 		case <-end:
 			s.cmd = nil
@@ -151,7 +151,7 @@ func (s *speaker_) ready(num int) error {
 		}
 	}
 	s.stop()
-	return say("عقلها طوّل كثير لحد ما يفتح. سكّر البرامج الثانية وجرّب.")
+	return say("عقلها ما فتح بربع ساعة. سكّر البرامج الثانية، وإذا هو على فلاشة بطيئة انقله للكمبيوتر وجرّب.")
 }
 
 func threads() int {
@@ -264,7 +264,12 @@ func init() {
 		}
 		return M{"parts": []string{}, "held": 1}, nil
 	}
-	acts["say_stop"] = func(q M, r *http.Request) (any, error) { mouth.Lock(); defer mouth.Unlock(); mouth.stop(); return nil, nil }
+	acts["say_stop"] = func(q M, r *http.Request) (any, error) {
+		mouth.Lock()
+		defer mouth.Unlock()
+		mouth.stop()
+		return nil, nil
+	}
 }
 
 func herWords(t string) ([]string, int) {

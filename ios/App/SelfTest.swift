@@ -5,6 +5,7 @@ import UIKit
 /// Started with -selftest by the build machine's simulator. Checks what can be checked there and prints the result.
 @MainActor
 enum SelfTest {
+    private static func there(_ u: URL) -> Bool { FileManager.default.fileExists(atPath: u.path) }
     static func run() async {
         var bad = 0
         Stand.ready()
@@ -24,11 +25,6 @@ enum SelfTest {
         } catch { check("voice", false, error.localizedDescription) }
         do { let day = (0..<4800).map { Float(sin(Double($0) * 0.9)) * 0.5 }, night = Voice.lower(day); check("evening voice", night.count == day.count && (night.map(abs).max() ?? 0) < 0.4 && (night.map(abs).max() ?? 0) > 0.05) }
         if let url = Persona.face { check("face", UIImage(contentsOfFile: url.path)?.size.width == 512) }
-        do {
-            let face = UIGraphicsImageRenderer(size: CGSize(width: 512, height: 640)).image { _ in UIColor.secondarySystemBackground.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 512, height: 640)) }
-            let written = Palm.write("حب", on: face, at: .init(center: CGPoint(x: 256, y: 500), up: CGVector(dx: 0, dy: -1), width: 200, confidence: 1))
-            check("palm writing", written.pngData() != face.pngData())
-        }
         // A noisy place: the fan alone is not speech, his voice over it is.
         do {
             func noise(_ n: Int, _ a: Float) -> [Float] { (0..<n).map { _ in Float.random(in: -a...a) } }
@@ -37,9 +33,6 @@ enum SelfTest {
             for i in 0..<12 { if let c = cutter.add(noise(1600, i % 4 == 3 ? 0.05 : 0.3)) { cut = c } }
             for _ in 0..<14 { if let c = cutter.add(noise(1600, 0.035)) { cut = c } }
             check("noisy place", !wrong && (cut?.count ?? 0) > 16_000, "\(cut?.count ?? 0)")
-            let old = [UInt8](repeating: 100, count: 64 * 64 * 3), new = [UInt8](repeating: 160, count: 64 * 64 * 3)
-            check("blend", Hands.blend(old: old, new: new, size: 64) == old)
-            check("hands", Hands.find(UIGraphicsImageRenderer(size: CGSize(width: 256, height: 320)).image { _ in UIColor.systemBackground.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 256, height: 320)) }.cgImage!).isEmpty)
             check("sentence", ChatModel.sentenceEnd("وأنا كمان والله. تعال") != nil && ChatModel.sentenceEnd("اه. طيب") == nil)
         }
         for (kind, query) in [("song", "فيروز"), ("picture", "Mediterranean sea sunset"), ("fact", "وادي رم")] {
@@ -119,12 +112,20 @@ enum SelfTest {
             check("lock", (try? Home.unlock(box, "GET /m", key)) == Data("سر".utf8) && (try? Home.unlock(box, "GET /f", key)) == nil && Home.local("192.168.1.9") && !Home.local("8.8.8.8"))
             let f = URL.temporaryDirectory.appending(path: "own.gguf"); try (Data("GGUF1234".utf8) + Data("general.name hers.brain 7\u{0}".utf8) + Data(count: 64)).write(to: f)
             check("brain number", ModelStore.number(of: f) == 7)
-            try ModelStore.shared.installOwn(moving: f); let first = ModelStore.shared.talk == ModelStore.shared.ownFile && ModelStore.shared.ownNumber == 7
-            try (Data("GGUF1234".utf8) + Data("hers.brain 8\u{0}".utf8) + Data(count: 64)).write(to: f); try ModelStore.shared.installOwn(moving: f)
-            let second = ModelStore.shared.ownNumber == 8 && ModelStore.shared.beforeNumber == 7; ModelStore.shared.swapBack()
-            check("brains come and go back", first && second && ModelStore.shared.ownNumber == 7 && ModelStore.shared.beforeNumber == 8)
-            for u in [ModelStore.shared.ownFile, ModelStore.shared.ownBefore] { try? FileManager.default.removeItem(at: u) }
-            for k in ["brain.number", "brain.before"] { UserDefaults.standard.removeObject(forKey: k) }
+            // A broken brain never replaces the one that works, and it does not stay either.
+            let store = ModelStore.shared
+            try FileManager.default.moveItem(at: f, to: store.newFile); store.accept(); let first = store.talk == store.ownFile && store.ownNumber == 7 && store.waitingNumber == nil
+            try (Data("GGUF1234".utf8) + Data("hers.brain 8\u{0}".utf8) + Data(count: 64)).write(to: store.newFile)
+            await ChatModel.shared.tryNew()
+            check("one brain, tried first", first && store.ownNumber == 7 && Self.there(store.ownFile) && !Self.there(store.newFile) && store.refused?.contains("عقل 8") == true, store.refused ?? "-")
+            try (Data("GGUF1234".utf8) + Data("hers.brain 9\u{0}".utf8) + Data(count: 64)).write(to: store.newFile); store.accept()
+            check("the old one is deleted", store.ownNumber == 9 && ModelStore.number(of: store.ownFile) == 9 && !Self.there(store.newFile) && !Self.there(store.file) && store.refused == nil)
+            try? FileManager.default.removeItem(at: store.ownFile); await ChatModel.shared.close(); UserDefaults.standard.removeObject(forKey: "brain.number")
+            check("talks", ChatModel.talks("وعليكم السلام") && !ChatModel.talks("نور: نور: نور: نور: نور: نور: نور:") && !ChatModel.talks("..."))
+            // Words on a picture, and one that resembles a named one.
+            let sign = UIGraphicsImageRenderer(size: CGSize(width: 700, height: 300)).image { c in UIColor.white.setFill(); c.fill(CGRect(x: 0, y: 0, width: 700, height: 300)); ("FRAGILE 24" as NSString).draw(at: CGPoint(x: 60, y: 100), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 90)]) }
+            let name = try Media.save(picture: sign), again = try Media.save(picture: sign); check("reads", Alike.words(sign).contains("FRAGILE"), Alike.words(sign))
+            check("resembles", Alike.nearest(again, sign, among: [(name, "كرتونة")]) == "كرتونة")
         } catch { check("page", false, error.localizedDescription) }
         check("mind", (try? Mind.shared.call("settings")) != nil)
         // An appointment caught from the talk, and gone again with its message. An update file tried and taken back.
@@ -194,8 +195,9 @@ enum Demo {
         ChatModel.shared.take("profile", ["bio": "بين الكتب والقهوة", "work": "مكتبة صغيرة", "city": "قريب من البحر", "birthday": "2001-03-09", "music": "هادية بالليل"])
         ChatModel.shared.loadStatuses()
         if let a = CommandLine.arguments.firstIndex(of: "-pair"), a + 1 < CommandLine.arguments.count, let u = URL(string: CommandLine.arguments[a + 1]) { Home.shared.pair(u); Home.shared.justPaired = false; Home.shared.update() }
+        if CommandLine.arguments.contains("-wish") { Home.shared.wish("بالبلكونة بالكنزة الخضرا") }
         if page == "help" { ChatModel.shared.showHelp = true }
-        if page == "hint" { ChatModel.shared.hint = Hint(text: "عشان تتصور بدها ملفات الصور، مرة وحدة.", fix: .part("photos")) }
+        if page == "hint" { ChatModel.shared.hint = Hint(text: "الصورة بتوصل بعدين.") }
         ChatModel.shared.refresh()
     }
 }

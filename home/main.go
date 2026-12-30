@@ -27,7 +27,7 @@ import (
 //go:embed ui seed limits.txt train
 var inside embed.FS
 
-const version = "1.0"
+const version = "1.1"
 
 type M = map[string]any
 
@@ -38,6 +38,7 @@ type Who struct {
 }
 
 var (
+	log_ *os.File
 	who  Who
 	root string
 	mu   sync.Mutex
@@ -58,6 +59,8 @@ type State struct {
 	World    []*Thing          `json:"world"`
 	Cards    []*Card           `json:"cards"`
 	Pics     []*Pic            `json:"pics"`
+	Wishes   []*Wish           `json:"wishes"`
+	Auto     bool              `json:"auto"` // what she wished for goes to her at once, without his look
 	Phone    Phone             `json:"phone"`
 	Kaggle   Kaggle            `json:"kaggle"`
 	Job      Job               `json:"job"`
@@ -83,6 +86,12 @@ func writeSafe(p string, b []byte) error {
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := os.WriteFile(p+".new", b, 0o644); err != nil {
 		return err
+	}
+	if strings.HasSuffix(p, ".json") { // on a flash drive nothing stays only in the memory of Windows
+		if f, err := os.OpenFile(p+".new", os.O_RDWR, 0); err == nil {
+			f.Sync()
+			f.Close()
+		}
 	}
 	return os.Rename(p+".new", p)
 }
@@ -150,9 +159,16 @@ func main() {
 		}
 	}
 	if f, err := os.OpenFile(path("ملفات البرنامج", "log.txt"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); err == nil {
+		log_ = f
 		log.SetOutput(f)
 	}
 	load()
+	keepTwo()
+	for _, w := range st.Wishes {
+		if w.State == "painting" { // it was closed in the middle
+			w.State = "new"
+		}
+	}
 	tok := make([]byte, 18)
 	rand.Read(tok)
 	page = base64.RawURLEncoding.EncodeToString(tok)
@@ -283,7 +299,7 @@ func init() {
 		defer mu.Unlock()
 		life, _ := os.ReadFile(path("مين هي.txt"))
 		return M{"who": who, "version": version, "books": bookList(), "brains": st.Brains, "talk": st.Talk, "send": st.Send, "words": st.Words, "fixed": fixedWords(), "profile": st.Profile,
-			"life": string(life), "life_in": st.LifeIn, "sections": st.Sections, "world": st.World, "cards": st.Cards, "pics": st.Pics, "job": st.Job, "kaggle": M{"user": st.Kaggle.User, "on": st.Kaggle.Key != ""},
+			"life": string(life), "life_in": st.LifeIn, "sections": st.Sections, "world": st.World, "cards": st.Cards, "pics": st.Pics, "wishes": st.Wishes, "auto": st.Auto, "disk": diskView(), "job": st.Job, "kaggle": M{"user": st.Kaggle.User, "on": st.Kaggle.Key != ""},
 			"phone": phoneView(), "exam": st.Exam, "tools": toolsView(), "options": options, "paint": paintView(), "root": root}, nil
 	}
 	acts["profile"] = func(q M, r *http.Request) (any, error) {
@@ -396,4 +412,7 @@ func cleanName(s string) string {
 	return strings.TrimSpace(s)
 }
 
-func newest[T any](a []T, less func(x, y T) bool) []T { sort.SliceStable(a, func(i, j int) bool { return less(a[i], a[j]) }); return a }
+func newest[T any](a []T, less func(x, y T) bool) []T {
+	sort.SliceStable(a, func(i, j int) bool { return less(a[i], a[j]) })
+	return a
+}

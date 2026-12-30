@@ -166,11 +166,15 @@ func followJob() {
 			}
 			switch strings.ToUpper(s.Status) {
 			case "RUNNING":
-				setJob(func(j *Job) { j.State, j.Say = "running", "بتتدرّب هسا على Kaggle. بتقدر تسكّر البرنامج." })
+				setJob(func(j *Job) {
+					j.State, j.Say = "running", "بتتدرّب هسا على Kaggle. بتقدر تسكّر البرنامج."
+				})
 			case "COMPLETE":
 				setJob(func(j *Job) { j.State, j.Say, j.Part = "fetching", "خلصت. عم بنزّل عقلها…", 0 })
 			case "ERROR", "CANCEL_ACKNOWLEDGED", "CANCEL_REQUESTED":
-				setJob(func(j *Job) { j.State, j.Say = "failed", "التدريب وقف على Kaggle. "+s.Failure+" افتح صفحته من الزر وشوف آخر سطر." })
+				setJob(func(j *Job) {
+					j.State, j.Say = "failed", "التدريب وقف على Kaggle. "+s.Failure+" افتح صفحته من الزر وشوف آخر سطر."
+				})
 			default:
 				setJob(func(j *Job) { j.State, j.Say = "waiting", "بالدور على Kaggle." })
 			}
@@ -261,6 +265,7 @@ func addBrain(num int, about M) error {
 		st.Brains = append(st.Brains, &Brain{Num: num, At: time.Now().Unix(), Size: i.Size(), Books: get("books"), Talks: get("talks"), Lines: get("lines")})
 	}
 	st.Talk = num
+	keepTwo()
 	return nil
 }
 

@@ -162,11 +162,11 @@ struct HouseView: View {
             } header: { Text("الكمبيوتر") } footer: { if home.last > 0 { Text("آخر تحديث: \(Date(timeIntervalSince1970: home.last).formatted(.dateTime.locale(Locale(identifier: "ar@numbers=latn")).weekday(.wide).day().month().hour().minute()))") } }
             Section {
                 LabeledContent("عقلها", value: store.ownNumber > 0 && store.talk == store.ownFile ? "رقم \(store.ownNumber)، من كتبك" : "القديم، لحد ما يوصل عقلها")
-                if store.beforeNumber > 0 { Button("رجّع عقل \(store.beforeNumber)") { store.swapBack() }.disabled(chat.phase == .opening) }
+                if let r = store.refused { Text(r).font(.footnote).foregroundStyle(Look.rose) }
                 Button("أدخل عقل من ملف") { picking = true }.disabled(store.state == .copying)
                 if store.state == .copying { ProgressView("عم بنسخ وبفحص…") }
                 if let p = store.problem { Text(p).font(.footnote).foregroundStyle(Look.rose) }
-            } footer: { Text("ذكرياتكم مش جوا العقل، فما بيضيع منها إشي لما يتبدّل.") }
+            } footer: { Text("عقل واحد بس. الجديد بينفحص أول: بيفتح، وبيحكي، وبتشوف فيه. إذا مشي بينحذف القديم، وإذا لأ بيضل القديم. ذكرياتكم مش جوا العقل، فما بيضيع منها إشي.") }
             ForEach(SetupView.about, id: \.group) { p in
                 Section { PartRow(group: p.group, what: "نزّل") } header: { Label(p.title, systemImage: p.icon) } footer: { Text(p.text) }
             }

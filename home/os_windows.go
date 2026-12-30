@@ -10,13 +10,14 @@ import (
 )
 
 var (
-	crypt    = syscall.NewLazyDLL("crypt32.dll")
-	kernel   = syscall.NewLazyDLL("kernel32.dll")
-	user32   = syscall.NewLazyDLL("user32.dll")
-	protect  = crypt.NewProc("CryptProtectData")
-	open_    = crypt.NewProc("CryptUnprotectData")
-	freeMem  = kernel.NewProc("LocalFree")
-	msgBox   = user32.NewProc("MessageBoxW")
+	crypt   = syscall.NewLazyDLL("crypt32.dll")
+	kernel  = syscall.NewLazyDLL("kernel32.dll")
+	user32  = syscall.NewLazyDLL("user32.dll")
+	protect = crypt.NewProc("CryptProtectData")
+	open_   = crypt.NewProc("CryptUnprotectData")
+	freeMem = kernel.NewProc("LocalFree")
+	space   = kernel.NewProc("GetDiskFreeSpaceExW")
+	msgBox  = user32.NewProc("MessageBoxW")
 )
 
 type blob struct {
@@ -42,8 +43,14 @@ func unlock(s string) string {
 	return string(dpapi(open_, b))
 }
 
-func quiet(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000 | 0x00004000} }
-func openWeb(u string)  { c := exec.Command("rundll32", "url.dll,FileProtocolHandler", u); quiet(c); c.Start() }
+func quiet(c *exec.Cmd) {
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000 | 0x00004000}
+}
+func openWeb(u string) {
+	c := exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
+	quiet(c)
+	c.Start()
+}
 func openFolder(p string) { exec.Command("explorer", p).Start() }
 func openWindow(u string) {
 	for _, d := range []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles")} {
@@ -61,4 +68,12 @@ func fatal(s string) {
 	h, _ := syscall.UTF16PtrFromString("بيت " + who.Name)
 	msgBox.Call(0, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(h)), 0x30|0x100000)
 	os.Exit(1)
+}
+func freeSpace(p string) int64 {
+	s, _ := syscall.UTF16PtrFromString(p)
+	var free uint64
+	if ok, _, _ := space.Call(uintptr(unsafe.Pointer(s)), uintptr(unsafe.Pointer(&free)), 0, 0); ok == 0 {
+		return -1
+	}
+	return int64(free)
 }

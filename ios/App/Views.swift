@@ -54,8 +54,7 @@ struct SetupView: View {
 
     static let about: [(group: String, icon: String, title: String, text: String)] = [
         ("calls", "ear", "سمعها", "مكالمات بينكم، وبتسمع تسجيلاتك"),
-        ("eyes", "eye", "عيونها", "بتشوف صورك وبتقرأ اللي عليها"),
-        ("photos", "camera", "كاميرتها", "بتتصور وبتبعتلك، وبتنزّل صور بحالتها")]
+        ("eyes", "eye", "عيونها", "بتشوف صورك وبتقرأ اللي عليها")]
 
     private var total: UInt64 { 3_110_000_000 + UInt64(wanted.map { parts.size($0) }.reduce(0, +)) }
 
@@ -247,7 +246,7 @@ struct ChatView: View {
                     Button { page = .her } label: {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(Persona.name).font(.system(.headline, design: .rounded).weight(.bold)).foregroundStyle(Color.primary)
-                            if let status { Text(status).font(.caption2).foregroundStyle(chat.typing || chat.busy != nil || chat.drawing != nil ? Color.accentColor : .secondary).lineLimit(1) }
+                            if let status { Text(status).font(.caption2).foregroundStyle(chat.typing || chat.busy != nil ? Color.accentColor : .secondary).lineLimit(1) }
                         }
                     }.accessibilityLabel("\(Persona.name)، \(status ?? "")، صفحتها")
                 }.buttonStyle(.plain)
@@ -262,7 +261,7 @@ struct ChatView: View {
             }
             if chat.calls {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { call.dial() } label: { Image(systemName: "phone") }.accessibilityLabel("اتصل فيها").disabled(chat.phase != .ready || chat.drawing != nil)
+                    Button { call.dial() } label: { Image(systemName: "phone") }.accessibilityLabel("اتصل فيها").disabled(chat.phase != .ready)
                 }
             }
         }
@@ -284,7 +283,6 @@ struct ChatView: View {
     }
 
     private var status: String? {
-        if let drawing = chat.drawing { return drawing }
         if let busy = chat.busy { return busy }
         if chat.typing { return "بتكتب…" }
         if chat.hearing { return "بتسمع تسجيلك…" }

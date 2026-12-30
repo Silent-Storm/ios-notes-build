@@ -64,7 +64,7 @@
         const string media = r["media"].is_null() ? "" : r["media"].get<string>(), text = calm(r["text"]);
         const json x = r["extra"].is_null() ? json::object() : json::parse(r["extra"].get<string>());
         string t = text;
-        if (media == "photo") { const string a = calm(x.value("about", "")); t = (a.empty() ? string("(صورة)") : "(صورة: " + a + ")") + (text.empty() ? "" : " " + text); }
+        if (media == "photo") { string a = calm(x.value("about", "")); const string name = calm(x.value("name", "")); if (!name.empty() && a.find(name) == string::npos && plain(text).find(plain(name)) == string::npos) a = name + (a.empty() ? "" : "، " + a); t = (a.empty() ? string("(صورة)") : "(صورة: " + a + ")") + (text.empty() ? "" : " " + text); }
         else if (media == "link") t = "(اغنية: " + calm(x.value("title", "")) + ")" + (text.empty() ? "" : " " + text);
         else if (media == "call") return "";
         if (r.contains("reply_to") && !r["reply_to"].is_null()) { auto w = run("SELECT mine, text, media, extra, id FROM message WHERE id=?", {r["reply_to"]}); if (!w.empty() && (guard() != 2 || w[0]["id"].get<long long>() >= page_from(false))) { // the very message he answers
@@ -136,6 +136,44 @@
         x["fact"] = fact; x["tries"] = x.value("tries", 0) + 1; if (!t.empty()) x["worded"] = true;
         if (up) run("UPDATE status SET text=?, extra=? WHERE id=?", {t, t.empty() ? json(x.dump()) : json(nullptr), id}); else run("UPDATE message SET text=?, extra=? WHERE id=?", {t.empty() ? json(fact) : json(t), x.dump(), id});
         return {{"text", t}, {"at", r[0]["at"]}};
+    }
+    // Her eyes are her own brain looking at a page of pictures and what each one shows. Nothing here talks to her: the page holds only examples of describing.
+    struct sight { const char * en, * col, * ar; };
+    static const vector<sight> & sights() {
+        static const vector<sight> v = {{"a boy in a yellow shirt playing football in the street", "yellow, grey", "ولد لابس بلوزة صفرا بيلعب طابة بالحارة"}, {"red tomatoes and green cucumbers in a wooden box at the market", "red, green, brown", "بندورة حمرا وخيار أخضر بصندوق خشب بالسوق"}, {"a mountain with snow under a clear sky", "white, blue", "جبل عليه ثلج أبيض والسما زرقا"}, {"a bunch of keys on a black table", "silver, black", "مفاتيح فضية على طاولة سودا"}, {"an old man in a brown jacket sitting on a bench", "brown, green", "ختيار لابس جاكيت بني وقاعد على بنك"},
+            {"two purple flowers in a glass of water", "purple, green", "وردتين بنفسجي بكاسة مي"}, {"a girl with an orange umbrella walking in the rain", "orange, grey", "بنت معها شمسية برتقالية وماشية بالمطر"}, {"a pair of white shoes next to a door", "white, brown", "حذا أبيض جنب الباب"}};
+        return v;
+    }
+    static json look_page(int turn) {
+        const size_t from = turn ? 4 : 0, n = turn ? 4 : 5; string o = "Photos from a phone. What each one shows, its colors, and the same in Palestinian Arabic.\n\n";
+        for (size_t k = 0; k < n; ++k) { auto & x = sights()[from + k]; o += "Photo " + std::to_string(k + 1) + "\nShows: " + x.en + "\nColors: " + x.col + "\nعربي: " + x.ar + "\n\n"; }
+        return {{"text", o + "Photo " + std::to_string(n + 1) + "\n\x1e\nShows:"}, {"stops", {"\n\n", "\nPhoto"}}, {"limit", 90}};
+    }
+    static string looked(const string & out, int turn) {
+        std::istringstream in(out); string line, shows, colors, ar; while (std::getline(in, line)) { line = trim(line); if (line.rfind("Colors:", 0) == 0) colors = trim(line.substr(7)); else if (line.rfind("عربي:", 0) == 0) ar = trim(line.substr(strlen("عربي:"))); else if (shows.empty()) shows = line; }
+        while (!ar.empty() && ar.back() == '.') ar.pop_back(); if (words(ar).empty()) return "";
+        const size_t from = turn ? 4 : 0, n = turn ? 4 : 5; for (size_t k = 0; k < n; ++k) if (shows == sights()[from + k].en || overlap(stems(ar), stems(sights()[from + k].ar)) >= 0.8) return ""; // an example said again is not seeing
+        static const std::map<string, string> say = {{"red", "أحمر"}, {"green", "أخضر"}, {"blue", "أزرق"}, {"yellow", "أصفر"}, {"white", "أبيض"}, {"black", "أسود"}, {"brown", "بني"}, {"grey", "رمادي"}, {"gray", "رمادي"}, {"orange", "برتقالي"}, {"purple", "بنفسجي"}, {"pink", "زهري"}, {"beige", "بيج"}, {"silver", "فضي"}, {"gold", "ذهبي"}, {"golden", "ذهبي"}};
+        string c, w; int k = 0; std::set<string> had; for (char ch : colors + ",") { if (isalpha((unsigned char) ch)) { w += (char) tolower(ch); continue; } auto f = say.find(w); if (f != say.end() && had.insert(f->second).second && k < 3) { c += (k++ ? " و" : "") + f->second; } w.clear(); }
+        return cut(calm(ar), 200) + (c.empty() ? "" : "، ألوانها " + c);
+    }
+    // written: what the phone read on it. like: a picture he once gave a name, and this one resembles it.
+    static string dressed(string about, const json & q) {
+        string w = calm(q.value("written", "")); for (char & c : w) if (c == '\n') c = ' '; if (words(w).size() && decode(w).size() > 2) about += "، ومكتوب عليها «" + cut(w, 160) + "»";
+        if (const string l = calm(q.value("like", "")); !l.empty()) about += "، بتشبه «" + cut(l, 40) + "» اللي بعتها قبل"; return about;
+    }
+    void tell_about(const json & id, const std::function<void(json &)> & f) { auto r = run("SELECT extra FROM message WHERE id=?", {id}); if (r.empty()) return; json x = r[0]["extra"].is_null() ? json::object() : json::parse(r[0]["extra"].get<string>()); f(x); run("UPDATE message SET extra=? WHERE id=?", {x.dump(), id}); }
+    // He says what is in his picture: with it, or when she asked. The name stays with the picture.
+    void name_picture(long long id, const string & text, bool with_it) {
+        static const auto bare_ = [](string t) { for (auto x : {"هاي ", "هاد ", "هادا ", "هدا ", "هاذا ", "هذا ", "هذه ", "هاي اسمها ", "اسمها ", "اسمه ", "هدول "}) if (t.rfind(x, 0) == 0) { t = trim(t.substr(strlen(x))); for (auto y : {"اسمها ", "اسمه "}) if (t.rfind(y, 0) == 0) t = trim(t.substr(strlen(y))); break; } return t; };
+        string t = trim(text); while (!t.empty() && (t.back() == '.' || t.back() == '!')) t.pop_back(); const string n = bare_(t); const bool points = n != t; const size_t k = words(n).size();
+        if (!k || k > 4 || decode(n).size() > 40 || t.find("؟") != string::npos || t.find('?') != string::npos || says(n, {"شو", "وين", "مين", "كيف", "ليش", "ايمتي", "رايك", "شوفي", "اه", "لا", "طيب", "ماشي", "مش", "ما", "بعرف", "حلو*", "زاكي*", "طيبه", "قديم*", "انا", "انت", "انتي", "كتير", "كثير", "والله", "حبيبتي", "هي", "صح", "خلص"})) return;
+        long long pic = id;
+        if (!with_it) { auto p = run("SELECT id, at, extra FROM message WHERE mine=1 AND media='photo' AND id<? AND kind!='later' ORDER BY id DESC LIMIT 1", {id}); if (p.empty() || now - p[0]["at"].get<long long>() > 1800) return;
+            const json x = p[0]["extra"].is_null() ? json::object() : json::parse(p[0]["extra"].get<string>()); if (x.contains("name")) return; pic = p[0]["id"];
+            bool asked = false; for (auto & r : run("SELECT text FROM message WHERE mine=0 AND id>? AND id<? AND kind!='later'", {pic, id})) asked |= says(r["text"], {"شو هاي", "شو هاد", "شو هادا", "شو اسم*", "شو الاكله", "شو هالاكله", "شو هال*", "شو في بالصوره", "مين هاد", "مين هاي"});
+            if (!asked && !points) return; }
+        tell_about(pic, [&](json & x) { x["name"] = calm(n); });
     }
     json raw_page(const json & q) {
         const string kind = q.value("kind", "reply");

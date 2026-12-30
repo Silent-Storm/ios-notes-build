@@ -1,0 +1,24 @@
+name: two
+on: { workflow_dispatch: { inputs: { run: { default: "" }, pics: { default: "pics-2 pics-3 pics-4" }, names: { default: "" }, old: { default: "yes" } } } }
+permissions: { contents: read, actions: read }
+jobs:
+  two:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - { id: c, uses: actions/cache@v4, with: { path: llb, key: llama-linux-b13721-avx2-eyes } }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          git clone -q --depth 1 -b b13721 https://github.com/ggml-org/llama.cpp llama
+          [ -f llb/done ] || { cmake -S llama -B llb -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_MTMD=ON -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON >/dev/null && cmake --build llb -j4 >/dev/null && touch llb/done; }
+          sudo apt-get install -qq libsqlite3-dev >/dev/null; sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          g++ -w -O2 -DROOM_EYES -std=c++17 -Icore -Illama/include -Illama/ggml/include -Illama/tools/mtmd tools/two_exam.cpp core/room_core.cpp core/room_mind.cpp -Wl,--start-group $(find llb -name '*.a') -Wl,--end-group -lsqlite3 -lpthread -fopenmp -ldl -o two
+          for a in 1 2; do gh run download ${{ inputs.run }} -R "$GITHUB_REPOSITORY" -n brain-$a -D b$a; mv b$a/brain.gguf brain$a.gguf; done
+          curl -fsSL --retry 3 -o eyes.gguf https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf; curl -fsSL --retry 3 -o old.gguf https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf; ls -l *.gguf
+          for r in ${{ inputs.pics }}; do gh release download $r -R "$GITHUB_REPOSITORY" -p '*.jpg' -D pics --clobber; done; pip install -q pillow --break-system-packages
+          A=$(python3 -c "
+          import sys,glob; from PIL import Image
+          want='${{ inputs.names }}'.split() or [f[5:-4] for f in sorted(glob.glob('pics/*.jpg')) if 'sheet' not in f]
+          for n in want: i=Image.open(f'pics/{n}.jpg').convert('RGB'); open(n+'.rgb','wb').write(i.tobytes()); print(f'{n}:{i.width}:{i.height}:{n}.rgb')
+          " | tr '\n' ,); ./two eyes.gguf نور "$A" old.gguf brain1.gguf brain2.gguf brain1.gguf

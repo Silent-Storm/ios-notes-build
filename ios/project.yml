@@ -5,8 +5,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.6"
-    CURRENT_PROJECT_VERSION: "9"
+    MARKETING_VERSION: "0.6.1"
+    CURRENT_PROJECT_VERSION: "10"
     TARGETED_DEVICE_FAMILY: "1,2"
     CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
     GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "ROOM_EYES=1"]
@@ -21,7 +21,6 @@ targets:
         excludes: ["**/*.py"]
     dependencies:
       - { framework: ../vendor/parts/whisper.xcframework, embed: true }
-      - { framework: ../vendor/parts/RoomSD.xcframework, embed: true }
       - { framework: ../vendor/parts/Python.xcframework, embed: true }
       - { framework: ../vendor/parts/onnxruntime.xcframework, embed: false }
     settings:

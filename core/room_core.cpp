@@ -432,12 +432,12 @@ room_status room_page(room_engine * e, const char * text, bool special, const ch
 }
 
 room_status room_look(room_engine * e, const char * eyes_path, const uint8_t * rgb, int32_t width, int32_t height,
-                        const char * prompt, const char * grammar, int32_t max_tokens, room_piece_cb cb, void * user) {
+                        const char * page, const char * stops, int32_t max_tokens, room_piece_cb cb, void * user) {
 #ifndef ROOM_EYES
-    (void) e; (void) eyes_path; (void) rgb; (void) width; (void) height; (void) prompt; (void) grammar; (void) max_tokens; (void) cb; (void) user;
+    (void) e; (void) eyes_path; (void) rgb; (void) width; (void) height; (void) page; (void) stops; (void) max_tokens; (void) cb; (void) user;
     return ROOM_ERROR;
 #else
-    if (!e || !eyes_path || !rgb || !prompt || width < 1 || height < 1) return ROOM_ERROR;
+    if (!e || !eyes_path || !rgb || !page || width < 1 || height < 1) return ROOM_ERROR;
     std::lock_guard<std::mutex> l(e->mu);
     if (!e->gemma) return ROOM_ERROR;
     e->cancel = false;
@@ -447,9 +447,10 @@ room_status room_look(room_engine * e, const char * eyes_path, const uint8_t * r
     mtmd::context_ptr eyes(mtmd_init_from_file(eyes_path, e->model, p));
     if (!eyes || !mtmd_support_vision(eyes.get())) return ROOM_ERROR;
     mtmd::bitmap_ptr picture(mtmd_bitmap_init((uint32_t) width, (uint32_t) height, rgb));
-    const std::string text = std::string("<|turn>user\n") + mtmd_default_marker() + "\n" + prompt + e->turn_end() + e->open_turn;
+    std::string text = page; const size_t at = text.find('\x1e'); if (at == std::string::npos) return ROOM_ERROR;
+    text.replace(at, 1, mtmd_default_marker());
     mtmd_input_text in{};
-    in.text = text.c_str(); in.text_len = text.size(); in.add_special = true; in.parse_special = true;
+    in.text = text.c_str(); in.text_len = text.size(); in.add_special = true; in.parse_special = true; // the page is ours, none of his words are on it
     mtmd::input_chunks_ptr chunks(mtmd_input_chunks_init());
     const mtmd_bitmap * pictures[] = {picture.get()};
     if (mtmd_tokenize(eyes.get(), chunks.get(), &in, pictures, 1) != 0) return ROOM_ERROR;
@@ -459,10 +460,26 @@ room_status room_look(room_engine * e, const char * eyes_path, const uint8_t * r
     e->side.clear(); e->seq = 1; e->side_pos = 0;
     llama_memory_seq_rm(llama_get_memory(e->ctx), 1, -1, -1);
     llama_pos after = 0;
-    const int32_t failed = mtmd_helper_eval_chunks(eyes.get(), e->ctx, chunks.get(), 0, 1, (int32_t) llama_n_batch(e->ctx), true, &after);
+    int32_t r = mtmd_helper_eval_chunks(eyes.get(), e->ctx, chunks.get(), 0, 1, (int32_t) llama_n_batch(e->ctx), true, &after);
     e->side_pos = after;
-    chunks.reset(); picture.reset(); eyes.reset(); // closed before she speaks
-    return e->tell(e->cancel ? 1 : failed ? 2 : 0, grammar, 0.2f, max_tokens, cb, user);
+    chunks.reset(); picture.reset(); eyes.reset(); // closed before the brain writes
+    std::vector<std::string> ends; { std::string s = stops ? stops : "", cur; for (char c : s + "\x1f") if (c == '\x1f') { if (!cur.empty()) ends.push_back(cur); cur.clear(); } else cur += c; }
+    std::string all, pending; room_status status = r ? ROOM_ERROR : ROOM_TRUNCATED;
+    llama_sampler * sure = llama_sampler_init_greedy(); // what is in the picture is not a matter of mood
+    for (int n = 0; !r && n < max_tokens; ++n) {
+        if (e->cancel.load()) break;
+        const llama_token t = llama_sampler_sample(sure, e->ctx, -1);
+        if (llama_vocab_is_eog(e->vocab, t)) { status = ROOM_OK; break; }
+        char buf[256]; const int k = llama_token_to_piece(e->vocab, t, buf, sizeof buf, 0, false); if (k > 0) { pending.append(buf, k); all += take_utf8(pending); }
+        size_t cut = std::string::npos; for (auto & x : ends) cut = std::min(cut, all.find(x)); if (cut != std::string::npos) { all.resize(cut); status = ROOM_OK; break; }
+        r = e->feed({t});
+    }
+    llama_sampler_free(sure);
+    if (e->cancel.load()) status = ROOM_CANCELLED; else if (r) status = ROOM_ERROR;
+    e->seq = 0; e->side_pos = 0;
+    if (!llama_memory_seq_rm(llama_get_memory(e->ctx), 1, -1, -1)) e->wipe();
+    if (status != ROOM_CANCELLED && status != ROOM_ERROR && cb && !all.empty()) cb(all.c_str(), user);
+    return status;
 #endif
 }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The extra files for pictures and calls. The chat and her voice messages work without them.
+/// The extra files for her eyes and for calls. The chat and her voice messages work without them.
 final class PartsStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
     struct File {
         let key, group, name, source: String
@@ -21,9 +21,6 @@ final class PartsStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
     }()
     static let files = [
         File(key: "ears", group: "calls", name: "ears.bin", source: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", size: 574_000_000),
-        File(key: "draw", group: "photos", name: "draw.gguf", source: "https://huggingface.co/unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_S.gguf", size: 2_580_000_000),
-        File(key: "read", group: "photos", name: "read.gguf", source: "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", size: 2_500_000_000),
-        File(key: "vae", group: "photos", name: "vae.safetensors", source: "https://huggingface.co/Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors", size: 336_000_000),
         File(key: "eyes", group: "eyes", name: "eyes.gguf", source: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf", size: 986_000_000)]
 
     @Published private(set) var states: [String: State] = [:]
@@ -41,17 +38,19 @@ final class PartsStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
 
     override init() {
         super.init()
+        for n in ["draw.gguf", "read.gguf", "vae.safetensors"] { try? FileManager.default.removeItem(at: Self.folder.appending(path: n)) } // the painter works on his computer now
         refresh()
         session.getAllTasks { tasks in
+            tasks.filter { ["draw", "read", "vae"].contains($0.taskDescription ?? "") }.forEach { $0.cancel() }
             DispatchQueue.main.async {
-                for t in tasks where t.state == .running { if let k = t.taskDescription { self.received[k] = t.countOfBytesReceived } }
+                for t in tasks where t.state == .running && Self.files.contains(where: { $0.key == t.taskDescription }) { if let k = t.taskDescription { self.received[k] = t.countOfBytesReceived } }
                 self.refresh()
             }
         }
     }
 
     func ready(_ group: String) -> Bool { Self.files.filter { $0.group == group }.allSatisfy(\.ready) }
-    static let groups = ["calls", "eyes", "photos"]
+    static let groups = ["calls", "eyes"]
     var loading: Bool { states.values.contains { if case .downloading = $0 { return true }; return false } }
     func size(_ group: String) -> Int64 { Self.files.filter { $0.group == group }.map(\.size).reduce(0, +) }
 

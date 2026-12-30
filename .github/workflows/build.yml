@@ -71,10 +71,10 @@ jobs:
           mkdir -p out/Payload && cp -R build/dd/Build/Products/Release-iphoneos/Room.app out/Payload/
           ./scripts/pack-app.sh out/Payload/Room.app iphoneos
           plutil -p out/Payload/Room.app/Info.plist
-          cd out && zip -qry Room-0.6.ipa Payload && ls -l Room-0.6.ipa
+          cd out && zip -qry Room-0.6.1.ipa Payload && ls -l Room-0.6.1.ipa
       - name: Publish the empty app
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "build-${{ github.run_number }}" out/Room-0.6.ipa -R "$GITHUB_REPOSITORY" -t "Build ${{ github.run_number }}" -n "Unsigned, empty app."
+        run: gh release create "build-${{ github.run_number }}" out/Room-0.6.1.ipa -R "$GITHUB_REPOSITORY" -t "Build ${{ github.run_number }}" -n "Unsigned, empty app."
       - name: Run it in a simulated iPhone
         run: |
           set -o pipefail
@@ -102,8 +102,11 @@ jobs:
           ask "up/brain?name=Yg" --data-binary @b.gguf; ask "up/pic?name=Yg" --data-binary @home/seed/face.png
           ask "do/brain?x=1" -d '{"num":1,"send":true}'; ask "do/words?x=1" -d '{"list":"no","word":"تجربة"}'; ask "do/release?x=1" -d '{}'
           LINK=$(ask "do/all?x=1" -d '{}' | python3 -c "import json,sys;d=json.load(sys.stdin);k=d['phone']['link'];print(k.split('?')[0]+'?h=127.0.0.1&'+k.split('&',1)[1])")
-          ID=$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1); xcrun simctl terminate $ID com.silentstorm.room || true; xcrun simctl launch $ID com.silentstorm.room -demo house -pair "$LINK"
-          for i in $(seq 1 40); do sleep 2; ask "do/all?x=1" -d '{}' | python3 -c "import json,sys;p=json.load(sys.stdin)['phone'];print('PHONE',p['app'],p['brain'],p['got']==p['release'],p['left']);sys.exit(0 if p['got']==p['release'] and p['brain']==1 else 1)" && break; done
+          ID=$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1); xcrun simctl terminate $ID com.silentstorm.room || true; xcrun simctl launch $ID com.silentstorm.room -demo house -pair "$LINK" -wish
+          seen() { ask "do/all?x=1" -d '{}' | python3 -c "import json,sys;d=json.load(sys.stdin);p=d['phone'];w=d['wishes'] or [];print('PHONE',p['app'],p['brain'],p['got']==p['release'],p['left'],p['refused'],[(x['text'],x['state']) for x in w]);sys.exit(0 if $1 else 1)"; }
+          for i in $(seq 1 60); do sleep 2; seen "p['got']==p['release'] and w and 'عقل 1' in p['refused']" && break; done; [ $i -lt 60 ] # this brain is only noise: the phone must refuse it and say so
+          W=$(ask "do/all?x=1" -d '{}' | python3 -c "import json,sys;print(json.load(sys.stdin)['wishes'][0]['id'])"); P=$(ask "up/pic?name=Yg" --data-binary @home/seed/face.png | python3 -c "import json,sys;print(json.load(sys.stdin)['id'])")
+          ask "do/wish?x=1" -d "{\"id\":\"$W\",\"pic\":\"$P\"}"; for i in $(seq 1 40); do sleep 2; seen "w[0]['state']=='sent'" && break; done
           xcrun simctl io $ID screenshot screen-0home.png; pkill homeprog; [ $i -lt 40 ]
       - if: always()
         uses: actions/upload-artifact@v4

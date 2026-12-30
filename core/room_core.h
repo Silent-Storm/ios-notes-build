@@ -66,10 +66,11 @@ void           room_set_history(room_engine * e, const char * const * users, con
 // One separate task outside the conversation. grammar (GBNF, root "root") may be NULL. The history is kept.
 room_status   room_ask(room_engine * e, const char * system_prompt, const char * prompt, const char * grammar,
                          float temperature, int32_t max_tokens, room_piece_cb cb, void * user);
-// Looks at one picture (rgb, 3 bytes per point) and answers about it, outside the conversation. The eyes are read from their own file
-// for this one look and given back at once, so they never fill the memory while she talks.
+// Looks at one picture (rgb, 3 bytes per point) with whatever brain is open, outside the conversation. `text` is a page with the
+// byte \x1e where the picture stands; what the brain writes after it, until one of the stops, is what it sees. The eyes are read
+// from their own file for this one look and given back at once, so they never fill the memory while she talks.
 room_status   room_look(room_engine * e, const char * eyes_path, const uint8_t * rgb, int32_t width, int32_t height,
-                          const char * prompt, const char * grammar, int32_t max_tokens, room_piece_cb cb, void * user);
+                          const char * text, const char * stops, int32_t max_tokens, room_piece_cb cb, void * user);
 // Goes on writing a page: what comes after `text`, until one of the stops (separated by \x1f), the end mark or max_tokens.
 // special: the page holds turn marks of the brain. What was read before and still stands at the beginning is not read again.
 room_status   room_page(room_engine * e, const char * text, bool special, const char * stops, float temperature, int32_t max_tokens,

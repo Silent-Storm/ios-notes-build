@@ -6,6 +6,7 @@
 #include <sqlite3.h>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -2659,7 +2660,7 @@ struct room_mind {
             if (q.contains("file")) run("UPDATE message SET file=?, extra=? WHERE id=?", {q["file"], q.contains("extra") ? json(q["extra"].dump()) : json(nullptr), id});
             if (other) run("UPDATE message SET note='other', learned=1 WHERE id=?", {id}); else { learn_words(text, id); take_to_heart(text, m); }
             if (q.contains("status")) run("UPDATE message SET extra=? WHERE id=?", {json{{"status", q["status"]}}.dump(), id}); // he answers one of her statuses
-            he_chose(text);
+            he_chose(text); if (!other && (sent.empty() || sent == "photo") && !q.value("call", false)) name_picture(id, text, sent == "photo");
             if (const long long a = setting("asked_name", 0); a) { // "سامي", or "اسمي سامي": what she asked first
                 run("DELETE FROM setting WHERE key='asked_name'"); vector<string> w; for (auto & x : pieces(text)) if (x.p != "انا" && x.p != "اسمي" && x.p != "ناديني" && x.p != "نادي" && x.p != "معك" && x.p != "هلا" && x.p != "اهلين" && x.p != "مرحبا" && x.p != "هاي") w.push_back(x.raw);
                 if (w.size() == 1 && !greeting(w[0]) && !asking(text) && !hurting(text) && !rude(text) && !forbidden(text) && decode(w[0]).size() >= 2 && decode(w[0]).size() <= 14 && !says(w[0], {"اه", "لا", "طيب", "تمام", "منيح", "بحبك", "حبيبك", "حبيبتي", "شو", "مين"})) remember("شخصي", "الاسم", "اسمه " + w[0], false);
@@ -2712,21 +2713,13 @@ struct room_mind {
             return {{"dropped", gone}, {"file", rows.empty() ? json(nullptr) : rows[0]["file"]}};
         }
         if (cmd == "seen") { run("UPDATE message SET seen=1 WHERE mine=1 AND seen=0 AND at<=?", {now}); return json::object(); }
-        if (cmd == "look") return {{"prompt", "شوف الصورة منيح. اكتب سطرين:\nفيها: شو مبيّن فيها بالزبط، بجملة لجملتين بالعامية الفلسطينية\nمكتوب: الكلام والأرقام المكتوبة فيها زي ما هي، أو -"},
-            {"grammar", "root ::= \"فيها: \" [^\\n]{4,220} \"\\nمكتوب: \" [^\\n]{1,300}"}, {"limit", 220}};
-        if (cmd == "look_done") {
-            const string out = q.at("output"); string about = out, written;
-            const size_t a = out.find("فيها: "), b = out.find("مكتوب: ");
-            if (a != string::npos) about = trim(out.substr(a + strlen("فيها: "), b == string::npos ? string::npos : b - a - strlen("فيها: ")));
-            if (b != string::npos) written = trim(out.substr(b + strlen("مكتوب: ")));
-            if (words(written).empty() || says(written, {"لا يوجد", "ما في", "مش موجود"}) || overlap(stems(written), stems(about)) >= 0.75) written = ""; // with nothing written she tends to repeat what she saw
-            while (!about.empty() && (about.back() == '.' || about.back() == ' ')) about.pop_back();
-            auto rows = run("SELECT extra FROM message WHERE id=?", {q.at("id")});
-            json x = rows.empty() || rows[0]["extra"].is_null() ? json::object() : json::parse(rows[0]["extra"].get<string>());
-            x["about"] = cut(about, 240) + (written.empty() ? "" : "، ومكتوب عليها: " + cut(written, 240));
-            run("UPDATE message SET extra=? WHERE id=?", {x.dump(), q["id"]});
-            return {{"about", x["about"]}};
+        if (cmd == "look") return look_page(q.value("turn", 0));
+        if (cmd == "look_done") { // turn: which examples she was shown. again: she only repeated one of them.
+            const string about = looked(q.at("output"), q.value("turn", 0)); if (about.empty()) return {{"again", q.value("turn", 0) == 0}, {"about", ""}};
+            const string whole = dressed(about, q); if (q.contains("id")) tell_about(q["id"], [&](json & x) { x["about"] = whole; });
+            return {{"again", false}, {"about", whole}};
         }
+        if (cmd == "named") { json o = json::array(); for (auto & r : run("SELECT id, file, extra FROM message WHERE mine=1 AND media='photo' AND file IS NOT NULL AND extra LIKE '%\"name\"%' ORDER BY id DESC LIMIT 300")) { const json x = json::parse(r["extra"].get<string>()); o.push_back({{"file", r["file"]}, {"name", x.value("name", "")}}); } return {{"named", o}}; }
         if (cmd == "moments") {
             auto first = run("SELECT min(at) a, count(*) n FROM message WHERE at<=?", {now});
             return {{"moments", run("SELECT id, text, created FROM memory WHERE kind='لحظة' AND status='kept' ORDER BY id DESC")}, {"since", first[0]["a"]}, {"days", days_together()}, {"messages", first[0]["n"]},
@@ -2739,7 +2732,6 @@ struct room_mind {
             if (q.contains("texts")) { for (auto & x : q["texts"]) { json o = shape(x, true); if (!o["parts"].empty() && words(x).size() >= 4 && words(x).size() <= 30 && !copied(x)) { set("asked_name", now); return o; } } return {{"parts", json::array()}}; }
             return {{"none", false}, {"system", page()}, {"prompt", "هاي أول مرة بتحكي معه، ولسا ما بتعرفي اسمه. سلّمي عليه، عرّفيه إنك " + her_name + "، واسأليه شو اسمه. سطرين قصار، بخجل وخفة.\n\nالرسالة:"}};
         }
-        if (cmd == "look_text") { const string out = q.at("output"); const size_t a = out.find("فيها: "), b = out.find("مكتوب: "); string about = a == string::npos ? out : trim(out.substr(a + strlen("فيها: "), b == string::npos ? string::npos : b - a - strlen("فيها: "))); const string w = b == string::npos ? "" : trim(out.substr(b + strlen("مكتوب: "))); if (words(w).size() && !says(w, {"لا يوجد", "ما في"}) && overlap(stems(w), stems(about)) < 0.75) about += "، ومكتوب عليها: " + cut(w, 200); return {{"about", cut(about, 420)}}; }
         if (cmd == "deep") return {{"deep", deserves_thought(q.at("text"))}};
         if (cmd == "asleep") return {{"she", she_sleeps(now)}, {"he", he_sleeps(now)}};
         if (cmd == "said") { // her messages, each with its own time, possibly in the future
@@ -2843,9 +2835,9 @@ struct room_mind {
         if (cmd == "time_line") return {{"text", asks_exactly(last_words()) ? spoken_time(local(now, off)) : human_time(local(now, off))}};
         if (cmd == "call_open") return call_open(!q.value("hers", false));
         if (cmd == "album_task") return album_task();
-        if (cmd == "album_add") { run("INSERT INTO album(file,about,tag,made,wear) VALUES(?,?,?,?,?)", {q.at("file"), q.at("about"), q.at("tag"), now, q.contains("wear") ? q["wear"] : json(nullptr)}); return json::object(); }
+        if (cmd == "album_add") { if (!run("SELECT id FROM album WHERE file=?", {q.at("file")}).empty()) { run("UPDATE album SET about=? WHERE file=?", {q.at("about"), q["file"]}); return json::object(); } run("INSERT INTO album(file,about,tag,made,wear) VALUES(?,?,?,?,?)", {q.at("file"), q.at("about"), q.at("tag"), now, q.contains("wear") ? q["wear"] : json(nullptr)}); return json::object(); }
         if (cmd == "album_pick") return album_pick(q.value("text", ""), q.value("near", false));
-        if (cmd == "album") return {{"ready", run("SELECT count(*) n FROM album WHERE used=0")[0]["n"]}, {"files", run("SELECT id, file, about FROM album WHERE used=0 ORDER BY id DESC")}};
+        if (cmd == "album") return {{"ready", run("SELECT count(*) n FROM album WHERE used=0")[0]["n"]}, {"files", run("SELECT id, file, about FROM album WHERE used=0 ORDER BY id DESC")}, {"given", [&] { json o = json::array(); for (auto & r : run("SELECT file FROM album WHERE used>0 AND file LIKE 'home-%' ORDER BY used DESC LIMIT 400")) o.push_back(r["file"]); return o; }()}};
         if (cmd == "album_drop") { run("DELETE FROM album WHERE file=?", {q.at("file")}); return json::object(); }
         if (cmd == "nudge") return nudge_task();
         if (cmd == "own") return own_task();
@@ -2864,6 +2856,7 @@ struct room_mind {
             const auto want = stems(q.value("text", "")); json best = nullptr; double top = -1;
             for (auto & r : run("SELECT id, file, about FROM album WHERE used=0 ORDER BY made, id")) { const double v = overlap(want, stems(r["about"].is_null() ? string("") : r["about"].get<string>())); if (v > top) { top = v; best = r; } }
             if (best.is_null() || guard() == 2) return {{"none", true}};
+            if (!want.empty()) { size_t n = 0; const auto has = stems(best["about"].is_null() ? string("") : best["about"].get<string>()); for (auto & w : want) n += has.count(w); if (2 * n < want.size()) return {{"none", true}}; } // she said which one; another one is not sent in its place
             run("UPDATE album SET used=? WHERE id=?", {now, best["id"]}); return {{"none", false}, {"file", best["file"]}, {"about", best["about"]}, {"fits", top > 0}};
         }
         if (cmd == "own_put") return own_put(q.value("table", "message"), q.at("id"), q.at("text"));

@@ -18,14 +18,16 @@ final class ModelStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
     @Published var problem: String?
     var backgroundDone: (() -> Void)?
 
-    /// The older brain: talks until hers arrives, then only helps silently.
+    /// The one that came with the app at first. It talks only until her own arrives from his books, and is deleted then.
     let file = URL.documentsDirectory.appending(path: "\(Persona.id)-gemma4-e2b.gguf")
-    /// Her own, from his books. The one before it stays until the next arrives.
+    /// Her own brain, from his books. There is one, and only one.
     let ownFile = URL.documentsDirectory.appending(path: "\(Persona.id)-own.gguf")
-    let ownBefore = URL.documentsDirectory.appending(path: "\(Persona.id)-own-before.gguf")
+    /// Just arrived, and not tried yet. It is here for a few minutes only.
+    let newFile = URL.documentsDirectory.appending(path: "\(Persona.id)-new.gguf")
     @Published private(set) var ownNumber = UserDefaults.standard.integer(forKey: "brain.number")
-    var beforeNumber: Int { FileManager.default.fileExists(atPath: ownBefore.path) ? UserDefaults.standard.integer(forKey: "brain.before") : 0 }
-    var helperReady: Bool { Self.looksLikeModel(file) }
+    /// The last one that did not pass, and why.
+    @Published private(set) var refused = UserDefaults.standard.string(forKey: "brain.refused")
+    var waitingNumber: Int? { Self.number(of: newFile) }
     var talk: URL { Self.looksLikeModel(ownFile) ? ownFile : file }
 
     /// Hers carries its name and number at the front of the file.
@@ -35,26 +37,30 @@ final class ModelStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
         guard head.prefix(4) == Data("GGUF".utf8), let r = head.range(of: Data("hers.brain ".utf8)) else { return nil }
         return Int(String(decoding: head[r.upperBound...].prefix(6).prefix { $0 >= 48 && $0 <= 57 }, as: UTF8.self)) ?? 0
     }
-    /// The new one is in place only when it is whole; the old one steps aside and is not thrown away.
+    /// It arrived whole. It waits beside the old one until it was tried.
     func installOwn(moving part: URL) throws {
-        guard let n = Self.number(of: part) else { throw MindError(errorDescription: "هاد مش ملف عقلها.") }
+        guard Self.number(of: part) != nil else { throw MindError(errorDescription: "هاد مش ملف عقلها.") }
+        let f = FileManager.default; try? f.removeItem(at: newFile); try f.moveItem(at: part, to: newFile); unsaved(newFile)
+        UserDefaults.standard.set(0, forKey: "brain.tries"); refresh()
+        Task { @MainActor in await ChatModel.shared.tryNew() }
+    }
+    /// It opened, answered and saw. The old one is deleted now, whichever it was.
+    func accept() {
+        guard let n = waitingNumber else { return }
         let f = FileManager.default
-        if f.fileExists(atPath: ownFile.path) { try? f.removeItem(at: ownBefore); try f.moveItem(at: ownFile, to: ownBefore); UserDefaults.standard.set(ownNumber, forKey: "brain.before") }
-        do { try f.moveItem(at: part, to: ownFile) } catch { if f.fileExists(atPath: ownBefore.path) { try? f.moveItem(at: ownBefore, to: ownFile) }; throw error }
-        for var u in [ownFile, ownBefore] where f.fileExists(atPath: u.path) { var v = URLResourceValues(); v.isExcludedFromBackup = true; try? u.setResourceValues(v) }
-        setNumber(n); refresh()
-        Task { @MainActor in await ChatModel.shared.changed() }
-    }
-    /// The one before comes back, and the newer one waits in its place.
-    func swapBack() {
-        let f = FileManager.default, third = ownFile.appendingPathExtension("swap"), n = ownNumber, b = beforeNumber
-        guard f.fileExists(atPath: ownBefore.path) else { return }
         do {
-            try f.moveItem(at: ownFile, to: third); try f.moveItem(at: ownBefore, to: ownFile); try f.moveItem(at: third, to: ownBefore)
-            UserDefaults.standard.set(n, forKey: "brain.before"); setNumber(b)
-            Task { @MainActor in await ChatModel.shared.changed() }
+            if f.fileExists(atPath: ownFile.path) { _ = try f.replaceItemAt(ownFile, withItemAt: newFile) } else { try f.moveItem(at: newFile, to: ownFile) }
+            unsaved(ownFile); setNumber(n); note(nil); try? f.removeItem(at: file); try? f.removeItem(at: resumeFile)
         } catch { problem = "ما زبط: \(error.localizedDescription)" }
+        refresh()
     }
+    /// It is broken: the old one stays and goes on, and he is told.
+    func refuse(_ why: String) {
+        let n = waitingNumber ?? 0; try? FileManager.default.removeItem(at: newFile)
+        note("عقل \(n) ما مشي: \(why). \(ownNumber > 0 ? "عقل \(ownNumber)" : "العقل القديم") ضل مكانه، وما تغيّر إشي."); refresh()
+    }
+    private func note(_ t: String?) { refused = t; if let t { UserDefaults.standard.set(t, forKey: "brain.refused") } else { UserDefaults.standard.removeObject(forKey: "brain.refused") } }
+    private func unsaved(_ u: URL) { var u = u, v = URLResourceValues(); v.isExcludedFromBackup = true; try? u.setResourceValues(v) }
     private func setNumber(_ n: Int) { ownNumber = n; UserDefaults.standard.set(n, forKey: "brain.number") }
     private let resumeFile = URL.cachesDirectory.appending(path: "\(Persona.id)-gemma4-e2b.resume")
     private var task: URLSessionDownloadTask?
@@ -73,6 +79,7 @@ final class ModelStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
         super.init()
         // The model of the first trial (Qwen) is no longer used; free its 2.7 GB.
         try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: "\(Persona.id)-model.gguf"))
+        if Self.looksLikeModel(ownFile) { try? FileManager.default.removeItem(at: file) } // one brain, nothing beside it
         refresh()
         session.getAllTasks { tasks in
             DispatchQueue.main.async {
@@ -200,8 +207,6 @@ final class ModelStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
         }
         refresh()
     }
-
-    func arrived() { refresh() }
 
     func delete() {
         try? FileManager.default.removeItem(at: file)

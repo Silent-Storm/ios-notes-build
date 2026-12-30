@@ -41,13 +41,16 @@ type Card struct {
 	About string `json:"about"` // in his words: what she knows she sent
 }
 type Pic struct {
-	ID    string `json:"id"`
-	Card  string `json:"card"`
-	File  string `json:"file"`
-	About string `json:"about"`
-	State string `json:"state"` // new, yes, sent
-	Secret bool  `json:"secret"`
-	At    int64  `json:"at"`
+	ID     string `json:"id"`
+	Card   string `json:"card"`
+	File   string `json:"file"`
+	About  string `json:"about"`
+	State  string `json:"state"`  // new, yes, sent
+	Secret bool   `json:"secret"` // hers: he sees it here, and in the app only when she sends it
+	Given  bool   `json:"given"`  // she sent it to him
+	Made   *Card  `json:"made,omitempty"`
+	Wish   string `json:"wish,omitempty"`
+	At     int64  `json:"at"`
 }
 
 type option struct {
@@ -173,8 +176,9 @@ func (c *Card) about() string {
 // ---- painting, one after the other ----
 
 type order struct {
-	card   string
+	card   Card
 	secret bool
+	wish   string
 }
 
 var (
@@ -217,23 +221,12 @@ func paintLoop() {
 		halt = false
 		brushMu.Unlock()
 		mu.Lock()
-		var c *Card
-		for _, x := range st.Cards {
-			if x.ID == o.card {
-				c = x
-			}
-		}
-		var p string
-		var refs []string
-		about := ""
-		if c != nil {
-			p, refs = c.picture()
-			about = c.about()
+		p, refs := o.card.picture()
+		about := o.card.about()
+		if w := wish(o.wish); w != nil {
+			w.State = "painting"
 		}
 		mu.Unlock()
-		if c == nil {
-			continue
-		}
 		name := strconv.FormatInt(time.Now().UnixNano(), 36) + ".png"
 		began := time.Now()
 		err := paint(p, refs, path("الصور", name))
@@ -249,11 +242,24 @@ func paintLoop() {
 		brushMu.Unlock()
 		if err == nil {
 			mu.Lock()
-			st.Pics = append(st.Pics, &Pic{ID: strings.TrimSuffix(name, ".png"), Card: o.card, File: name, About: about, State: map[bool]string{true: "yes", false: "new"}[o.secret], Secret: o.secret, At: time.Now().Unix()})
+			c := o.card
+			x := &Pic{ID: strings.TrimSuffix(name, ".png"), Card: c.ID, File: name, About: about, State: map[bool]string{true: "yes", false: "new"}[o.secret], Secret: o.secret, Made: &c, Wish: o.wish, At: time.Now().Unix()}
+			st.Pics = append(st.Pics, x)
+			if w := wish(o.wish); w != nil {
+				w.State, w.Pic = "look", x.ID
+				if st.Auto {
+					w.State, x.State = "ready", "given"
+				}
+			}
 			save()
 			mu.Unlock()
 		} else {
 			os.Remove(path("الصور", name))
+			mu.Lock()
+			if w := wish(o.wish); w != nil && w.State == "painting" {
+				w.State = "new"
+			}
+			mu.Unlock()
 		}
 	}
 }
@@ -376,7 +382,7 @@ func upload(kind string, r *http.Request) (any, error) {
 		name = string(b)
 	}
 	switch kind {
-	case "world", "pic":
+	case "world", "pic", "swap":
 		b, err := io.ReadAll(io.LimitReader(r.Body, 60<<20))
 		if err != nil {
 			return nil, err
@@ -391,6 +397,20 @@ func upload(kind string, r *http.Request) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		title := cleanName(strings.TrimSuffix(name, filepath.Ext(name)))
+		if kind == "swap" { // the repaired one takes the place of the old
+			for _, p := range st.Pics {
+				if p.ID == r.URL.Query().Get("id") {
+					if err := writeSafe(path("الصور", id+".jpg"), o.Bytes()); err != nil {
+						return nil, err
+					}
+					putAside(p.File)
+					p.File = id + ".jpg"
+					save()
+					return p, nil
+				}
+			}
+			return nil, say("ما لقيت الصورة.")
+		}
 		if kind == "pic" {
 			if err := writeSafe(path("الصور", id+".jpg"), o.Bytes()); err != nil {
 				return nil, err
@@ -553,23 +573,25 @@ func init() {
 			return nil, say("الرسام بده ملفاته أول، مرة وحدة (5.4 جيجا). نزّلها من «التلفون والملفات».")
 		}
 		mu.Lock()
-		cards := []string{}
+		cards := []Card{}
 		for _, x := range st.Cards {
-			cards = append(cards, x.ID)
+			cards = append(cards, *x)
 		}
 		mu.Unlock()
 		brushMu.Lock()
 		defer brushMu.Unlock()
 		delete(paintSt, "error")
-		if yes(q, "surprise") { // any scenes, he sees only how many
+		if yes(q, "surprise") {
 			rand.Shuffle(len(cards), func(i, j int) { cards[i], cards[j] = cards[j], cards[i] })
-			for i := 0; i < min(max(num(q, "count"), 1), 40) && len(cards) > 0; i++ {
-				queue = append(queue, order{cards[i%len(cards)], true})
+			for i := 0; i < max(num(q, "count"), 1) && len(cards) > 0; i++ {
+				queue = append(queue, order{card: cards[i%len(cards)], secret: true})
 			}
 			return nil, nil
 		}
-		for i := 0; i < min(max(num(q, "count"), 1), 6); i++ {
-			queue = append(queue, order{str(q, "card"), false})
+		for _, c := range cards {
+			for i := 0; c.ID == str(q, "card") && i < max(num(q, "count"), 1); i++ {
+				queue = append(queue, order{card: c})
+			}
 		}
 		return nil, nil
 	}
@@ -581,7 +603,7 @@ func init() {
 				continue
 			}
 			if yes(q, "drop") {
-				os.Remove(path("الصور", p.File))
+				putAside(p.File)
 				st.Pics = append(st.Pics[:i], st.Pics[i+1:]...)
 			} else {
 				if v, ok := q["about"].(string); ok {
@@ -590,8 +612,11 @@ func init() {
 					}
 					p.About = strings.TrimSpace(v)
 				}
-				if yes(q, "yes") {
-					p.State = "yes"
+				if v, ok := q["yes"].(bool); ok {
+					p.State = map[bool]string{true: "yes", false: "off"}[v]
+				}
+				if v, ok := q["secret"].(bool); ok {
+					p.Secret = v
 				}
 			}
 			save()

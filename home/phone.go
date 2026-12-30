@@ -23,14 +23,15 @@ import (
 
 // The way to the phone, inside the house only. Everything on it is locked with a key that travels once, in the square code.
 type Phone struct {
-	Key    string `json:"key"`
-	Seen   int64  `json:"seen"`
-	App    string `json:"app"`
-	Brain  int    `json:"brain"`
-	Got    int64  `json:"got"` // the release it has
-	Held   []any  `json:"held"`
-	Backup int64  `json:"backup"`
-	Left   int    `json:"left"` // pictures she still has ready
+	Key     string `json:"key"`
+	Seen    int64  `json:"seen"`
+	App     string `json:"app"`
+	Brain   int    `json:"brain"`
+	Got     int64  `json:"got"` // the release it has
+	Held    []any  `json:"held"`
+	Backup  int64  `json:"backup"`
+	Left    int    `json:"left"`    // pictures she still has ready
+	Refused string `json:"refused"` // a brain that did not pass on the phone, and why
 }
 
 const phonePort = 47111
@@ -94,7 +95,7 @@ func phoneView() M {
 			n++
 		}
 	}
-	return M{"link": link, "home": home(), "seen": p.Seen, "app": p.App, "brain": p.Brain, "got": p.Got, "release": st.Release, "held": p.Held, "backup": p.Backup, "left": p.Left, "news": news, "pics": n, "parts": st.Parts}
+	return M{"link": link, "home": home(), "seen": p.Seen, "app": p.App, "brain": p.Brain, "got": p.Got, "release": st.Release, "held": p.Held, "refused": p.Refused, "backup": p.Backup, "left": p.Left, "news": news, "pics": n, "parts": st.Parts}
 }
 
 var shas = map[string]string{}
@@ -145,13 +146,16 @@ func pack() ([]item, error) {
 	if b := brain(st.Send); b != nil {
 		add("brain", fmt.Sprintf("brain-%d", b.Num), "", brainFile(b.Num), nil, M{"num": b.Num})
 	}
+	here := []string{}
 	for _, p := range st.Pics {
-		if p.State == "yes" || p.State == "sent" && time.Now().Unix()-p.At < 60*86400 {
+		if p.State == "yes" || p.State == "sent" {
+			here = append(here, "home-"+p.ID+".jpg")
 			if b := jpegOf(path("الصور", p.File), 1280); b != nil {
 				add("picture", p.ID, "", "", b, M{"about": p.About, "secret": p.Secret})
 			}
 		}
 	}
+	add("album", "album", "", "", j(here), nil) // what he took away here goes away there too, unless she already sent it
 	for _, t := range tools {
 		for _, k := range st.Parts {
 			if k == t.Key && toolReady(k) {
@@ -204,6 +208,11 @@ func servePhone() {
 				x = &packed[i]
 			}
 		}
+		if id, ok := strings.CutPrefix(q.Get("id"), "wish-"); ok {
+			if b := wishFile(id); b != nil {
+				x = &item{Size: int64(len(b)), data: b}
+			}
+		}
 		mu.Unlock()
 		if x == nil || off < 0 || n < 1 || n > 16<<20 || off >= x.Size {
 			http.Error(w, "", 404)
@@ -235,17 +244,21 @@ func servePhone() {
 			return
 		}
 		var x struct {
-			App   string `json:"app"`
-			Brain int    `json:"brain"`
-			Got   int64  `json:"got"`
-			Held  []any  `json:"held"`
-			Left  int    `json:"left"`
+			App     string                      `json:"app"`
+			Brain   int                         `json:"brain"`
+			Got     int64                       `json:"got"`
+			Held    []any                       `json:"held"`
+			Left    int                         `json:"left"`
+			Refused string                      `json:"refused"`
+			Wishes  []struct{ ID, Text string } `json:"wishes"`
+			Took    []string                    `json:"took"`
+			Given   []string                    `json:"given"`
 		}
 		json.Unmarshal(t, &x)
 		mu.Lock()
 		defer mu.Unlock()
 		p := &st.Phone
-		p.App, p.Brain, p.Held, p.Left = x.App, x.Brain, x.Held, x.Left
+		p.App, p.Brain, p.Held, p.Left, p.Refused = x.App, x.Brain, x.Held, x.Left, x.Refused
 		if x.Got > 0 && x.Got == st.Release && p.Got != x.Got {
 			for _, y := range st.Pics {
 				if y.State == "yes" && y.At < st.Release {
@@ -254,8 +267,13 @@ func servePhone() {
 			}
 		}
 		p.Got = x.Got
+		list := []Wish{}
+		for _, y := range x.Wishes {
+			list = append(list, Wish{ID: y.ID, Text: y.Text})
+		}
+		o, _ := json.Marshal(wishesFrom(list, x.Took, x.Given))
 		save()
-		w.Write(box([]byte("{}"), about))
+		w.Write(box(o, about))
 	}))
 	mux.HandleFunc("POST /backup", open(func(w http.ResponseWriter, r *http.Request, about string) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 20<<20))
