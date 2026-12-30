@@ -9,6 +9,7 @@ struct RootView: View {
     @EnvironmentObject private var chat: ChatModel
     @EnvironmentObject private var call: CallModel
     @EnvironmentObject private var lock: Lock
+    @ObservedObject private var home = Home.shared
     @Environment(\.scenePhase) private var scene
 
     var body: some View {
@@ -21,7 +22,7 @@ struct RootView: View {
         }
         .fullScreenCover(isPresented: Binding(get: { call.state != .none }, set: { if !$0 { call.hangUp() } })) { CallView() }
         .task(id: store.isReady) {
-            if store.isReady { await chat.open(store.file) }
+            if store.isReady { await chat.open(store.talk) }
         }
         .onChange(of: scene) { _, now in
             if now != .active { NotificationCenter.default.post(name: .keepDraft, object: nil) }
@@ -30,7 +31,16 @@ struct RootView: View {
         }
         .overlay { if lock.closed || (scene != .active && Lock.wanted && call.state == .none) { LockView() } }
         .overlay { if Demo.page == "lock" { LockView() } else if Demo.page == "call" { CallView() } }
-        .task { await lock.open() }
+        .task { await lock.open(); TouchWatch.start(); Home.shared.look() }
+        .task { // left open and untouched
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15)); TouchWatch.start()
+                if Demo.page == nil, Lock.wanted, scene == .active, !lock.closed, call.state == .none, Date().timeIntervalSince(TouchWatch.last) > Double(max(1, Lock.patience)) * 60 { NotificationCenter.default.post(name: .keepDraft, object: nil); lock.shut() }
+            }
+        }
+        .onOpenURL { Home.shared.pair($0) }
+        .onChange(of: scene) { _, now in if now == .active { TouchWatch.last = Date(); Home.shared.look() } }
+        .sheet(isPresented: Binding(get: { home.justPaired }, set: { home.justPaired = $0 })) { NavigationStack { HouseView() } }
     }
 }
 
@@ -135,11 +145,14 @@ struct ChatView: View {
     @State private var showing: Bool = false  // her statuses
     @ObservedObject private var recorder = Recorder.shared
     @AppStorage("wall") private var wall = 5
+    @AppStorage("read.to") private var readTo = 0
+    @State private var firstNew: Int?
 
-    private enum Page: String, Identifiable { case memories, settings, her, search, files; var id: String { rawValue } }
+    private enum Page: String, Identifiable { case memories, settings, her, search, files, me, house; var id: String { rawValue } }
 
     var body: some View {
         VStack(spacing: 0) {
+            if chat.child { ChildLine() }
             if chat.showHelp { HelpCard { chat.showHelp = false } }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -149,6 +162,7 @@ struct ChatView: View {
                                 Text(message.time, format: .dateTime.weekday(.wide).day().month())
                                     .font(.caption).foregroundStyle(.secondary).padding(.top, 10)
                             }
+                            if message.id == firstNew { Text("رسائل جديدة").font(.caption.bold()).foregroundStyle(Look.rose).frame(maxWidth: .infinity).padding(.vertical, 8).id("new") }
                             Bubble(message: message, quoted: chat.quoted(message.replyTo), last: endsGroup(i)) { id in
                                 withAnimation { proxy.scrollTo(id, anchor: .center) }
                             }
@@ -175,6 +189,13 @@ struct ChatView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom)
+                .onAppear {
+                    guard firstNew == nil, readTo > 0 else { readTo = chat.messages.last?.id ?? 0; return }
+                    let new = chat.messages.filter { $0.id > readTo && !$0.mine }
+                    if new.count > 3 { firstNew = new.first?.id; Task { try? await Task.sleep(for: .milliseconds(250)); proxy.scrollTo("new", anchor: .top) } } // he begins where he stopped
+                    readTo = chat.messages.last?.id ?? readTo
+                }
+                .onChange(of: chat.messages.last?.id) { _, id in if let id, UIApplication.shared.applicationState == .active { readTo = id } }
                 .onChange(of: chat.messages.last?.id) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: chat.hint) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: draft) { if !draft.isEmpty { chat.heIsWriting() } }
@@ -188,7 +209,7 @@ struct ChatView: View {
                 HStack {
                     Text(why).font(.footnote)
                     Spacer()
-                    Button("جرّب مرة ثانية") { Task { await chat.open(store.file) } }.font(.footnote.bold())
+                    Button("جرّب مرة ثانية") { Task { await chat.open(store.talk) } }.font(.footnote.bold())
                 }
                 .padding(12).background(Color(.secondarySystemBackground))
             }
@@ -225,7 +246,7 @@ struct ChatView: View {
                     Button { page = .her } label: {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(Persona.name).font(.system(.headline, design: .rounded).weight(.bold)).foregroundStyle(Color.primary)
-                            if let status { Text(status).font(.caption2).foregroundStyle(chat.typing || chat.drawing != nil ? Color.accentColor : .secondary).lineLimit(1) }
+                            if let status { Text(status).font(.caption2).foregroundStyle(chat.typing || chat.busy != nil || chat.drawing != nil ? Color.accentColor : .secondary).lineLimit(1) }
                         }
                     }.accessibilityLabel("\(Persona.name)، \(status ?? "")، صفحتها")
                 }.buttonStyle(.plain)
@@ -234,6 +255,7 @@ struct ChatView: View {
                 Menu {
                     Button { page = .memories } label: { Label(chat.waitingMemories > 0 ? "شو بتعرف عني (في إشي بستنى موافقتك)" : "شو بتعرف عني", systemImage: "brain.head.profile") }
                     Button { page = .search } label: { Label("ابحث بالمحادثة", systemImage: "magnifyingglass") }
+                    Button { page = .me } label: { Label("بروفايلي", systemImage: "person.crop.circle") }
                     Button { page = .settings } label: { Label("الإعدادات", systemImage: "gearshape") }
                 } label: { Image(systemName: chat.waitingMemories > 0 ? "ellipsis.circle.fill" : "ellipsis.circle") }.accessibilityLabel("المزيد")
             }
@@ -254,13 +276,15 @@ struct ChatView: View {
             case .settings: SettingsView()
             case .her: HerView()
             case .search: NavigationStack { SearchView().toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { self.page = nil } } } }
-            case .files: NavigationStack { FilesView().toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { self.page = nil } } } }
+            case .me: NavigationStack { MeView().toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { self.page = nil } } } }
+            case .files, .house: NavigationStack { HouseView().toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { self.page = nil } } } }
             }
         }
     }
 
     private var status: String? {
         if let drawing = chat.drawing { return drawing }
+        if let busy = chat.busy { return busy }
         if chat.typing { return "بتكتب…" }
         if chat.hearing { return "بتسمع تسجيلك…" }
         return chat.phase == .ready ? chat.presence : chat.presence == "نايمة" ? "نايمة" : nil
@@ -418,40 +442,16 @@ struct Wall: View {
 }
 
 struct HerFace: View {
-    private static let image = Persona.face.flatMap { UIImage(contentsOfFile: $0.path) }?.preparingThumbnail(of: CGSize(width: 400, height: 400))
+    /// The one he chose at home, else the one she moved in with.
+    private static func load() -> UIImage? { (UIImage(contentsOfFile: Home.facePicture.path) ?? Persona.face.flatMap { UIImage(contentsOfFile: $0.path) }).map(square) }
+    private static func square(_ i: UIImage) -> UIImage { // a tall portrait is cut to the head, not squeezed
+        let w = min(i.size.width, i.size.height), k = 480 / w
+        return UIGraphicsImageRenderer(size: CGSize(width: 480, height: 480)).image { _ in i.draw(in: CGRect(x: 0, y: i.size.height > i.size.width ? -(i.size.height - w) * 0.12 * k : 0, width: i.size.width * k, height: i.size.height * k)) }
+    }
+    private static var image = load()
+    @MainActor static func fresh() { image = load() }
     var body: some View {
         if let image = Self.image { Image(uiImage: image).resizable().scaledToFill() } else { Circle().fill(.quaternary) }
-    }
-}
-
-/// Her page: her picture, the album, what the two of them have kept.
-struct HerView: View {
-    @EnvironmentObject private var chat: ChatModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var all: JSON = [:]
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    VStack(spacing: 10) {
-                        HerFace().frame(width: 128, height: 128).clipShape(Circle())
-                        Text(Persona.name).font(.system(.title2, design: .rounded).bold())
-                        if let days = all["days"] as? Int, days > 0 { Text("\(days == 1 ? "أول يوم سوا" : days == 2 ? "يومين سوا" : "\(days) \(days < 11 ? "أيام" : "يوم") سوا")، \(all["messages"] as? Int ?? 0) رسالة").font(.footnote).foregroundStyle(.secondary) }
-                    }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
-                }
-                Section { StatusRow() } footer: { Text("الحالة بتختفي بعد يوم، وما بشوفها غيركم.") }
-                Section {
-                    NavigationLink { MomentsView(all: all) } label: { Label("لحظاتنا", systemImage: "heart") }
-                    if chat.photos { NavigationLink { AlbumView() } label: { Label("ألبومها (\(chat.albumReady) جاهزة)", systemImage: "camera") } }
-                    NavigationLink { GalleryView() } label: { Label("الصور والتسجيلات", systemImage: "photo.on.rectangle") }
-                    NavigationLink { SearchView() } label: { Label("ابحث بالمحادثة", systemImage: "magnifyingglass") }
-                }
-            }
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("تم") { dismiss() } } }
-            .navigationBarTitleDisplayMode(.inline)
-        }
-        .onAppear { all = chat.moments(); chat.loadStatuses() }
     }
 }
 
@@ -482,61 +482,6 @@ struct MomentsView: View {
         }
         .overlay { if kept.isEmpty, loved.isEmpty { ContentUnavailableView("لسا بأولها", systemImage: "heart", description: Text("اللحظات الحلوة بينكم بتنحفظ هون لحالها، وكل رسالة بتحط عليها ❤️.")) } }
         .navigationTitle("لحظاتنا").navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// Pictures taken ahead of time, so one can arrive at once.
-struct AlbumView: View {
-    @EnvironmentObject private var chat: ChatModel
-    @EnvironmentObject private var parts: PartsStore
-    @State private var items: [String] = []
-    @State private var count = 6
-
-    var body: some View {
-        List {
-            Section {
-                if let s = chat.session {
-                    HStack { ProgressView(value: Double(s.done), total: Double(max(s.total, 1))); Text("\(s.done) من \(s.total)").font(.footnote.monospacedDigit()) }
-                    Button("وقّف الجلسة", role: .destructive) { chat.stopSession() }
-                } else if (parts.states["photos"] ?? .missing) == .ready {
-                    Picker("كم صورة", selection: $count) { ForEach([3, 6, 10, 16], id: \.self) { Text("\($0)").tag($0) } }
-                    Button("ابدأ جلسة تصوير") { chat.startSession(count) }
-                } else { Text("نزّل ملفات الصور أول إشي من الإعدادات.").foregroundStyle(.secondary) }
-            } footer: { Text("أحسن وقت بالليل، والتلفون عالشاحن وهالصفحة مفتوحة. ما بتقدر ترد عليك لحد ما تخلص أو توقّفها. كل صورة بتنبعت مرة وحدة، ومنهم بتنزّل بحالتها." + (chat.hint.map { "\n\n" + $0.text } ?? "")) }
-            if !items.isEmpty {
-                Section("جاهزة") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 6)], spacing: 6) {
-                        ForEach(items, id: \.self) { f in
-                            Thumbnail(file: f).clipShape(RoundedRectangle(cornerRadius: 8))
-                                .contextMenu { Button("امسحها", role: .destructive) { chat.dropFromAlbum(f); items = chat.album().map(\.file) } }
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle("ألبومها").navigationBarTitleDisplayMode(.inline)
-        .onAppear { items = chat.album().map(\.file) }
-        .onChange(of: chat.albumReady) { items = chat.album().map(\.file) }
-    }
-}
-
-/// Shown when a message sounds like danger. It comes from the app, not from her.
-struct HelpCard: View {
-    let close: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("إذا في خطر عليك هسا، لا تضل لحالك.").font(.headline)
-            Text("هالتطبيق ما بيقدر يساعدك زي إنسان. اتصل بحدا قريب منك، أو بأحد هالأرقام.").font(.subheadline)
-            HStack {
-                Link("إسعاف 101", destination: URL(string: "tel:101")!).buttonStyle(.borderedProminent)
-                Link("دعم نفسي 1201", destination: URL(string: "tel:1201")!).buttonStyle(.bordered)
-                Spacer()
-                Button("إخفاء", action: close).font(.footnote)
-            }
-        }
-        .padding(16)
-        .background(Color(.secondarySystemBackground))
     }
 }
 
@@ -632,28 +577,35 @@ struct Bubble: View {
             if let file = message.file { picture(file).onTapGesture { open = .photo(file) }.accessibilityLabel("صورة: \(message.about ?? "")").accessibilityAddTraits(.isButton) }
             if !message.text.isEmpty { Text(message.text) }
         case "link":
-            if let file = message.file {
-                if message.more.isEmpty { picture(file).onTapGesture { open = .photo(file) } } else {
-                    LazyVGrid(columns: [GridItem(.fixed(118), spacing: 4), GridItem(.fixed(118))], spacing: 4) {
-                        ForEach([file] + message.more, id: \.self) { f in
-                            Color.clear.frame(width: 118, height: 118).overlay { Thumbnail(file: f, fill: true) }.clipShape(RoundedRectangle(cornerRadius: 10)).contentShape(Rectangle()).onTapGesture { open = .photo(f) }
-                        }
-                    }.frame(width: 240)
-                }
-            }
-            if !message.text.isEmpty { Text(message.text) }
-            if let link = message.link.flatMap(URL.init(string:)) {
-                Link(destination: link) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(message.title ?? "").font(.footnote.bold()).lineLimit(2).multilineTextAlignment(.leading)
-                        Label(message.source ?? "", systemImage: "arrow.up.forward").font(.caption2).opacity(0.7)
+            VStack(alignment: .leading, spacing: 0) {
+                if let file = message.file {
+                    if message.more.isEmpty {
+                        Color.clear.frame(width: 252, height: message.preview == nil ? 160 : 190).overlay { Thumbnail(file: file, fill: true) }.clipped()
+                            .overlay { if message.preview != nil || message.link?.contains("youtu") == true { Image(systemName: "play.circle.fill").font(.system(size: 46)).symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.45)).allowsHitTesting(false) } }
+                            .contentShape(Rectangle()).onTapGesture { if let l = message.link.flatMap(URL.init(string:)) { open = .web(l) } else { open = .photo(file) } }
+                    } else {
+                        LazyVGrid(columns: [GridItem(.fixed(124), spacing: 4), GridItem(.fixed(124))], spacing: 4) {
+                            ForEach([file] + message.more, id: \.self) { f in
+                                Color.clear.frame(width: 124, height: 124).overlay { Thumbnail(file: f, fill: true) }.clipped().contentShape(Rectangle()).onTapGesture { open = .photo(f) }
+                            }
+                        }.frame(width: 252)
                     }
                 }
+                VStack(alignment: .leading, spacing: 5) {
+                    if let link = message.link.flatMap(URL.init(string:)) {
+                        Button { open = .web(link) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(message.title ?? "").font(.subheadline.bold()).lineLimit(2).multilineTextAlignment(.leading)
+                                Text(message.source ?? link.host() ?? "").font(.caption).opacity(0.7)
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                    if let song = message.preview { VoiceNote(file: song, seconds: 30) }
+                    if let more = message.extraLink.flatMap(URL.init(string:)) { Button(more.absoluteString.contains("google.") ? "شوف أكثر بجوجل" : more.absoluteString.contains("youtube.") ? "شوفها بيوتيوب" : "Apple Music") { open = .web(more) }.font(.caption.bold()).buttonStyle(.borderless) }
+                }.padding(10).frame(width: 252, alignment: .leading)
             }
-            if let song = message.preview { VoiceNote(file: song, seconds: 30) }
-            if let more = message.extraLink.flatMap(URL.init(string:)) {
-                if more.absoluteString.contains("google.") { Button("شوف أكثر بجوجل") { open = .web(more) }.font(.caption.bold()).buttonStyle(.borderless) } else { Link(more.absoluteString.contains("youtube.") ? "دوّر عليها بيوتيوب" : "Apple Music", destination: more).font(.caption) }
-            }
+            .background(Look.page.opacity(0.6)).clipShape(RoundedRectangle(cornerRadius: 13)).padding(.horizontal, -6).padding(.top, -2)
+            if !message.text.isEmpty { Text(message.text) }
         default:
             Text(message.text).textSelection(.disabled)
         }
@@ -959,8 +911,6 @@ struct SettingsView: View {
     @State private var done: String?
     @State private var counted = ""
     @AppStorage("awake") private var awake = false
-    @AppStorage("album.ahead") private var ahead = true
-    @AppStorage("cutin") private var cutin = true
     @AppStorage("lock") private var locked = true
     @AppStorage("lock.minutes") private var minutes = 1
     @AppStorage("notice.quiet") private var quiet = false
@@ -974,16 +924,13 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    toggle("رسائل صوتية منها", chat.voiceNotes, "voice")
-                    toggle("صور إلها", chat.photos, "photos")
-                    if chat.photos { Toggle("بتتصور لحالها وهي فاضية", isOn: $ahead) }
                     toggle("مكالمات", chat.calls, "calls")
-                    if chat.calls { Toggle("بتسكت إذا قاطعتها بصوتك", isOn: $cutin) }
-                    toggle("بتنزّل حالات", chat.statusesOn, "statuses")
+                    toggle("صور إلها", chat.photos, "photos")
                     toggle("تدوّر على الإنترنت", chat.internet, "internet")
-                } header: { Text("هي") } footer: { Text("من الإنترنت بتطلع كلمات البحث بس، ومحادثاتكم ما بتطلع. وبتتصور لحالها بس لما التطبيق مفتوح والتلفون بارد.") }
+                } footer: { Text("من الإنترنت بتطلع كلمات البحث بس. محادثاتكم ما بتطلع.") }
                 Section {
-                    NavigationLink { FilesView(remove: { confirm = .model }) } label: { LabeledContent("ملفاتها", value: missing == 0 ? "كلها جاهزة" : parts.loading ? "عم تنزل…" : "ناقص \(missing)") }
+                    NavigationLink("بروفايلي") { MeView() }
+                    NavigationLink("بيتها") { HouseView() }
                 }
                 Section {
                     Picker("تبعتلك من حالها", selection: Binding(get: { chat.initiative == "off" ? "off" : "some" }, set: { chat.set("initiative", $0) })) {
@@ -1002,6 +949,7 @@ struct SettingsView: View {
                     Toggle("قفل بالوجه", isOn: $locked)
                     if locked {
                         Picker("يقفل", selection: $minutes) { Text("على طول").tag(0); Text("بعد دقيقة").tag(1); Text("بعد 5 دقايق").tag(5); Text("بعد ساعة").tag(60) }
+                        Text("بيقفل لما تطلع، ولما تتركه مفتوح بدون ما تلمسه.").font(.footnote).foregroundStyle(.secondary)
                     }
                     Toggle("الإشعار بدون نص الرسالة", isOn: $quiet)
                     Button("امسح المحادثة", role: .destructive) { confirm = .chat }
@@ -1080,22 +1028,6 @@ struct SettingsView: View {
             }
         } catch { let why = error.localizedDescription; done = why }
         password = ""
-    }
-}
-
-/// Everything she has or can still get, one row each.
-struct FilesView: View {
-    @EnvironmentObject private var parts: PartsStore
-    var remove: (() -> Void)? = nil
-    var body: some View {
-        List {
-            ForEach(SetupView.about, id: \.group) { p in
-                Section { PartRow(group: p.group, what: "نزّل") } header: { Label(p.title, systemImage: p.icon) } footer: { Text(p.text) }
-            }
-            if let problem = parts.problem { Section { Text(problem).font(.footnote).foregroundStyle(.red) } }
-            if let remove { Section { Button("فضّي مساحة", role: .destructive, action: remove) } footer: { Text("بينمسح ملف عقلها بس (3.1 جيجا)، وبتسكت لحد ما ينزل من جديد. المحادثة والذكريات والصور بيضلوا زي ما هم.") } }
-        }
-        .navigationTitle("ملفاتها").navigationBarTitleDisplayMode(.inline)
     }
 }
 

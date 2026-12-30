@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import UIKit
 
 /// Started with -selftest by the build machine's simulator. Checks what can be checked there and prints the result.
@@ -108,6 +109,23 @@ enum SelfTest {
         let wide = (try? await Finder.pictures("cute kitten", from: 0)) ?? []; check("several pictures", wide.count == 4 && Set(wide.compactMap(\.image)).count == 4, "\(wide.count)")
         let none = (try? await Finder.pictures("qzxvkw plomdrit", from: 0)) ?? []; check("nothing is nothing", none.isEmpty)
         check("ears words", Ears.real("ترجمة نانسي قنقر").isEmpty && Ears.real(" كيفك اليوم؟") == "كيفك اليوم؟")
+        // The page road, and the locked way home.
+        do {
+            _ = try Mind.shared.call("heard", ["text": "السلام عليكم"])
+            let page = try Mind.shared.call("page", ["raw": true]), text = page["text"] as? String ?? ""
+            let done = try Mind.shared.call("page_done", ["raw": true, "text": " وعليكم السلام\nهو: كيفك"])["parts"] as? [String] ?? []
+            check("page", text.hasPrefix("# ") && text.contains("هو: السلام عليكم") && done == ["وعليكم السلام"])
+            let key = SymmetricKey(size: .bits256), box = try Home.lock(Data("سر".utf8), "GET /m", key)
+            check("lock", (try? Home.unlock(box, "GET /m", key)) == Data("سر".utf8) && (try? Home.unlock(box, "GET /f", key)) == nil && Home.local("192.168.1.9") && !Home.local("8.8.8.8"))
+            let f = URL.temporaryDirectory.appending(path: "own.gguf"); try (Data("GGUF1234".utf8) + Data("general.name hers.brain 7\u{0}".utf8) + Data(count: 64)).write(to: f)
+            check("brain number", ModelStore.number(of: f) == 7)
+            try ModelStore.shared.installOwn(moving: f); let first = ModelStore.shared.talk == ModelStore.shared.ownFile && ModelStore.shared.ownNumber == 7
+            try (Data("GGUF1234".utf8) + Data("hers.brain 8\u{0}".utf8) + Data(count: 64)).write(to: f); try ModelStore.shared.installOwn(moving: f)
+            let second = ModelStore.shared.ownNumber == 8 && ModelStore.shared.beforeNumber == 7; ModelStore.shared.swapBack()
+            check("brains come and go back", first && second && ModelStore.shared.ownNumber == 7 && ModelStore.shared.beforeNumber == 8)
+            for u in [ModelStore.shared.ownFile, ModelStore.shared.ownBefore] { try? FileManager.default.removeItem(at: u) }
+            for k in ["brain.number", "brain.before"] { UserDefaults.standard.removeObject(forKey: k) }
+        } catch { check("page", false, error.localizedDescription) }
         check("mind", (try? Mind.shared.call("settings")) != nil)
         // An appointment caught from the talk, and gone again with its message. An update file tried and taken back.
         if let h = try? Mind.shared.call("heard", ["text": "بكرا عندي اجتماع الساعة 10"]), let id = h["id"] as? Int {
@@ -170,10 +188,13 @@ enum Demo {
         var words = ["الشمس اليوم إلها رأي ثاني", "لقيت المفتاح. بالثلاجة", "شاي ونعنع وسكوت"]
         for n in 0..<12 where !words.isEmpty { // a status may stand behind a few messages of hers
             guard let t = try? mind.call("own"), t["none"] as? Bool == false, let id = t["id"], let table = t["table"] as? String else { break }
-            _ = try? mind.call("own_done", ["table": table, "id": id, "texts": [table == "status" ? words.removeFirst() : "تجربة رقم \(n) من الشاشة"]])
+            _ = try? mind.call("own_put", ["table": table, "id": id, "text": table == "status" ? words.removeFirst() : "تجربة رقم \(n)"])
         }
         _ = try? mind.call("status_add", ["text": "يوم طويل"])
+        ChatModel.shared.take("profile", ["bio": "بين الكتب والقهوة", "work": "مكتبة صغيرة", "city": "قريب من البحر", "birthday": "2001-03-09", "music": "هادية بالليل"])
         ChatModel.shared.loadStatuses()
+        if let a = CommandLine.arguments.firstIndex(of: "-pair"), a + 1 < CommandLine.arguments.count, let u = URL(string: CommandLine.arguments[a + 1]) { Home.shared.pair(u); Home.shared.justPaired = false; Home.shared.update() }
+        if page == "help" { ChatModel.shared.showHelp = true }
         if page == "hint" { ChatModel.shared.hint = Hint(text: "عشان تتصور بدها ملفات الصور، مرة وحدة.", fix: .part("photos")) }
         ChatModel.shared.refresh()
     }

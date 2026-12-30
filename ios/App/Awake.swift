@@ -84,6 +84,7 @@ final class Lock: ObservableObject {
         if Self.patience == 0 { closed = true } else { left = Date() }
     }
 
+    func shut() { if Self.wanted { closed = true } }
     func back() {
         if let left, Self.wanted, Date().timeIntervalSince(left) > Double(Self.patience) * 60 { closed = true }
         left = nil

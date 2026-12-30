@@ -37,77 +37,27 @@ final class Engine: @unchecked Sendable {
         }
     }
 
-    /// Brings the engine in line with the mind, then answers.
-    func reply(to text: String, plain: String, system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)], heat: Float = 0.8,
-               onPiece: @escaping (String) -> Void) async -> ReplyStats {
-        await withCheckedContinuation { (done: CheckedContinuation<ReplyStats, Never>) in
+    /// Goes on with the page. What was read of it before is not read again.
+    func page(_ text: String, special: Bool, stops: [String], heat: Float, limit: Int32, onPiece: (@Sendable (String) -> Void)? = nil) async -> (stats: ReplyStats, text: String) {
+        await withCheckedContinuation { (done: CheckedContinuation<(stats: ReplyStats, text: String), Never>) in
             queue.async {
-                var stats = room_stats()
-                guard let handle = self.handle else {
-                    done.resume(returning: ReplyStats(status: ROOM_ERROR, raw: stats))
-                    return
-                }
-                Self.withPairs(samples) { room_set_samples(handle, $0, $1, $2) }
-                room_set_system(handle, system)
-                Self.withPairs(turns) { room_set_history(handle, $0, $1, $2) }
-
-                room_set_heat(handle, heat)
-                let box = Unmanaged.passRetained(PieceBox(onPiece))
-                let status = room_reply_as(handle, text, plain, Self.forward, box.toOpaque(), &stats)
+                var stats = room_stats(), out = ""
+                guard let handle = self.handle else { done.resume(returning: (ReplyStats(status: ROOM_ERROR, raw: stats), "")); return }
+                let box = Unmanaged.passRetained(PieceBox { out += $0; onPiece?($0) })
+                let status = room_page(handle, text, special, stops.joined(separator: "\u{1f}"), heat, limit, Self.forward, box.toOpaque(), &stats)
                 box.release()
-                done.resume(returning: ReplyStats(status: status, raw: stats))
+                done.resume(returning: (ReplyStats(status: status, raw: stats), out))
             }
         }
     }
 
-    /// Several answers side by side. The conversation stays as it was; what she sends comes back with the next history.
-    func drafts(to text: String, system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)], heats: [Float]) async -> (stats: ReplyStats, texts: [String]) {
-        await withCheckedContinuation { (done: CheckedContinuation<(stats: ReplyStats, texts: [String]), Never>) in
-            queue.async {
-                var stats = room_stats()
-                guard let handle = self.handle else { done.resume(returning: (ReplyStats(status: ROOM_ERROR, raw: stats), [])); return }
-                Self.withPairs(samples) { room_set_samples(handle, $0, $1, $2) }
-                room_set_system(handle, system)
-                Self.withPairs(turns) { room_set_history(handle, $0, $1, $2) }
-                let pages = Pages(heats.count), box = Unmanaged.passRetained(pages)
-                let status = room_drafts(handle, text, heats, Int32(heats.count), Self.sort, box.toOpaque(), &stats)
-                box.release()
-                done.resume(returning: (ReplyStats(status: status, raw: stats), pages.texts))
-            }
-        }
-    }
-
-    private final class Pages { var texts: [String]; init(_ n: Int) { texts = Array(repeating: "", count: n) } }
-    private static let sort: room_draft_cb = { which, piece, user in
-        guard let piece, let user else { return }
-        Unmanaged<Pages>.fromOpaque(user).takeUnretainedValue().texts[Int(which)] += String(cString: piece)
-    }
-
-    /// Reads the conversation in advance, so the first answer of a call starts at once.
-    func warm(system: String, samples: [(user: String, reply: String)], turns: [(user: String, reply: String)]) async {
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            queue.async {
-                if let handle = self.handle {
-                    Self.withPairs(samples) { room_set_samples(handle, $0, $1, $2) }
-                    room_set_system(handle, system)
-                    Self.withPairs(turns) { room_set_history(handle, $0, $1, $2) }
-                    _ = room_warm(handle)
-                }
-                done.resume()
-            }
-        }
-    }
+    /// Reads the page in advance, so the answer starts at once.
+    func warm(_ text: String, special: Bool) async { _ = await page(text, special: special, stops: [], heat: 0.7, limit: 0) }
 
     /// Enough said: the answer ends here and the conversation stays in place.
     func enough() {
         lock.lock(); defer { lock.unlock() }
         if let handle { room_enough(handle) }
-    }
-
-    private static func withPairs(_ pairs: [(user: String, reply: String)], _ use: ([UnsafePointer<CChar>?], [UnsafePointer<CChar>?], Int32) -> Void) {
-        let users = pairs.map { strdup($0.user) }, replies = pairs.map { strdup($0.reply) }
-        defer { (users + replies).forEach { free($0) } }
-        use(users.map { UnsafePointer($0) }, replies.map { UnsafePointer($0) }, Int32(pairs.count))
     }
 
     /// A separate task that never becomes part of the conversation.

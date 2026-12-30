@@ -5,8 +5,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.5.2"
-    CURRENT_PROJECT_VERSION: "8"
+    MARKETING_VERSION: "0.6"
+    CURRENT_PROJECT_VERSION: "9"
     TARGETED_DEVICE_FAMILY: "1,2"
     CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
     GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "ROOM_EYES=1"]
@@ -51,6 +51,9 @@ targets:
         NSMicrophoneUsageDescription: للمكالمات ولتسجيلاتك الصوتية. صوتك بيتحوّل لكلام على تلفونك وما بيطلع منه.
         NSCameraUsageDescription: عشان تصوّر وتبعت الصورة بالمحادثة. الصورة بتضل على تلفونك.
         NSPhotoLibraryAddUsageDescription: عشان تحفظ الصور بألبوم الصور لما تطلب.
+        NSLocalNetworkUsageDescription: عشان ياخد التحديث من كمبيوترك بالبيت. ما بيطلع إشي برا البيت.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+        CFBundleURLTypes: [{ CFBundleURLName: home, CFBundleURLSchemes: [hers] }]
         ITSAppUsesNonExemptEncryption: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

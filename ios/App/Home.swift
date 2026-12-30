@@ -1,0 +1,213 @@
+import CryptoKit
+import Foundation
+import LocalAuthentication
+import SwiftUI
+import UIKit
+import Vision
+
+/// The way to the program on his computer. Only inside the house, only with the key from the square code, and everything on it is locked.
+@MainActor
+final class Home: ObservableObject {
+    static let shared = Home()
+    struct Item: Decodable { struct Meta: Decodable { var num: Int?, about: String?, key: String? }; let id, kind, name, sha: String; let size: Int64; let meta: Meta? }
+    private struct News: Decodable { let release: Int64; let items: [Item]? }
+
+    @Published private(set) var doing: String?
+    @Published private(set) var part = 0.0
+    @Published private(set) var waiting: [String] = []   // what the computer has that is not here yet
+    @Published private(set) var far = false              // the computer was not found
+    @Published var problem: String?
+    @Published private(set) var paired = Home.key != nil
+    @Published private(set) var last = UserDefaults.standard.double(forKey: "home.last")
+
+    @Published var justPaired = false
+    private var news: News?
+    private var work: Task<Void, Never>?
+    private static let folder: URL = {
+        var u = URL.applicationSupportDirectory.appending(path: "Home", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var v = URLResourceValues(); v.isExcludedFromBackup = true; try? u.setResourceValues(v); return u
+    }()
+    static var facePicture: URL { folder.appending(path: "face.jpg") }
+
+    // MARK: the key
+
+    private static func query(_ more: [CFString: Any] = [:]) -> CFDictionary {
+        ([kSecClass: kSecClassGenericPassword, kSecAttrService: "home", kSecAttrAccount: "key"] as [CFString: Any]).merging(more) { $1 } as CFDictionary
+    }
+    private static var key: SymmetricKey? {
+        var out: AnyObject?
+        guard SecItemCopyMatching(query([kSecReturnData: true]), &out) == errSecSuccess, let d = out as? Data, d.count == 32 else { return nil }
+        return SymmetricKey(data: d)
+    }
+    private var hosts: [String] { get { UserDefaults.standard.stringArray(forKey: "home.hosts") ?? [] } set { UserDefaults.standard.set(newValue, forKey: "home.hosts") } }
+
+    /// The square code, opened by the iPhone's own camera.
+    func pair(_ url: URL) {
+        guard url.scheme == "hers", url.host() == "pair", let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return }
+        func v(_ n: String) -> String { q.first { $0.name == n }?.value ?? "" }
+        var k = v("k").replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/"); while k.count % 4 != 0 { k += "=" }
+        guard let d = Data(base64Encoded: k), d.count == 32, let port = Int(v("p")) else { problem = "المربع مش واضح. صوّره كمان مرة."; return }
+        let list = v("h").split(separator: ",").map(String.init).filter(Self.local)
+        guard !list.isEmpty else { problem = "الكمبيوتر مش على شبكة البيت."; return }
+        SecItemDelete(Self.query()); SecItemAdd(Self.query([kSecValueData: d, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]), nil)
+        hosts = list.map { "\($0):\(port)" }; paired = true; problem = nil; justPaired = true
+        look()
+    }
+    func forget() { stop(); SecItemDelete(Self.query()); hosts = []; paired = false; waiting = []; news = nil }
+
+    /// Never anything outside the house.
+    nonisolated static func local(_ ip: String) -> Bool {
+        let p = ip.split(separator: ".").compactMap { Int($0) }; guard p.count == 4, p.allSatisfy({ 0...255 ~= $0 }) else { return false }
+        return p[0] == 10 || (p[0] == 192 && p[1] == 168) || (p[0] == 172 && 16...31 ~= p[1]) || (p[0] == 127)
+    }
+
+    // MARK: the road
+
+    private static let net: URLSession = {
+        let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 25; c.waitsForConnectivity = false; c.allowsCellularAccess = false; return URLSession(configuration: c)
+    }()
+
+    nonisolated static func sign(_ about: String, _ key: SymmetricKey, at: Int) -> String {
+        "\(at)." + HMAC<SHA256>.authenticationCode(for: Data("\(at) \(about)".utf8), using: key).map { String(format: "%02x", $0) }.joined()
+    }
+    nonisolated static func lock(_ d: Data, _ about: String, _ key: SymmetricKey) throws -> Data { try AES.GCM.seal(d, using: key, authenticating: Data(about.utf8)).combined! }
+    nonisolated static func unlock(_ d: Data, _ about: String, _ key: SymmetricKey) throws -> Data { try AES.GCM.open(AES.GCM.SealedBox(combined: d), using: key, authenticating: Data(about.utf8)) }
+
+    private func ask(_ path: String, body: Data? = nil, quick: Bool = false) async throws -> Data {
+        guard let key = Self.key else { throw MindError(errorDescription: "التلفون مش مربوط بالكمبيوتر.") }
+        let about = (body == nil ? "GET " : "POST ") + path
+        for (i, host) in hosts.enumerated() {
+            guard let u = URL(string: "http://\(host)\(path)") else { continue }
+            var r = URLRequest(url: u); r.httpMethod = body == nil ? "GET" : "POST"; if quick || i + 1 < hosts.count { r.timeoutInterval = 4 }
+            r.setValue(Self.sign(about, key, at: Int(Date().timeIntervalSince1970)), forHTTPHeaderField: "X-Home")
+            if let body { r.httpBody = try Self.lock(body, about, key) }
+            do {
+                let (d, answer) = try await Self.net.data(for: r)
+                guard (answer as? HTTPURLResponse)?.statusCode == 200 else { continue }
+                let plain = try Self.unlock(d, about, key)
+                if i > 0 { hosts.insert(hosts.remove(at: i), at: 0) }
+                return plain
+            } catch is CancellationError { throw CancellationError() } catch { if (error as? URLError)?.code == .cancelled { throw CancellationError() }; continue }
+        }
+        throw MindError(errorDescription: "ما لقيت الكمبيوتر. تأكد إن البرنامج مفتوح عليه وإنكم على نفس الواي فاي.")
+    }
+
+    // MARK: what is new
+
+    private var have: [String: String] { get { UserDefaults.standard.dictionary(forKey: "home.have") as? [String: String] ?? [:] } set { UserDefaults.standard.set(newValue, forKey: "home.have") } }
+    private func missing(_ x: Item) -> Bool {
+        if x.kind == "part" { return !FileManager.default.fileExists(atPath: place(x).path) }
+        return have[x.id] != x.sha
+    }
+    private func place(_ x: Item) -> URL { x.meta?.key == "helper" ? ModelStore.shared.file : PartsStore.folder.appending(path: x.name) }
+
+    /// Quietly, whenever the app opens: is there something at home?
+    func look() {
+        guard paired, doing == nil else { return }
+        Task {
+            do {
+                let n = try JSONDecoder().decode(News.self, from: await ask("/m", quick: true)); news = n; far = false
+                let new = (n.items ?? []).filter(missing); var w: [String] = []
+                if let b = new.first(where: { $0.kind == "brain" }) { w.append("عقل \(b.meta?.num ?? 0)") }
+                let p = new.filter { $0.kind == "picture" }.count; if p > 0 { w.append(p == 1 ? "صورة" : p == 2 ? "صورتين" : p < 11 ? "\(p) صور" : "\(p) صورة") }
+                if new.contains(where: { $0.kind == "part" }) { w.append("ملفات كبيرة") }
+                if new.contains(where: { ["profile", "face", "words"].contains($0.kind) }) { w.append("تغييرات صغيرة") }
+                waiting = w
+                await tell()
+            } catch { far = true }
+        }
+    }
+    func stop() { work?.cancel(); work = nil; doing = nil }
+
+    /// Everything together. The brain comes last, so she goes on talking until then.
+    func update() {
+        guard doing == nil else { return }
+        problem = nil; doing = "بوصل عالبيت…"; part = 0
+        work = Task {
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer { UIApplication.shared.isIdleTimerDisabled = false; doing = nil; work = nil }
+            do {
+                let n = try JSONDecoder().decode(News.self, from: await ask("/m")); news = n; far = false
+                let order = ["profile", "words", "face", "picture", "part", "brain"]
+                let new = (n.items ?? []).filter(missing).sorted { (order.firstIndex(of: $0.kind) ?? 9) < (order.firstIndex(of: $1.kind) ?? 9) }
+                let need = new.map(\.size).reduce(0, +), free = (try? Self.folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
+                guard free > need + 700_000_000 else { throw MindError(errorDescription: "المساحة ما بتكفي. لازم يكون فاضي \(Device.gigabytes(UInt64(need + 700_000_000))).") }
+                for x in new { try Task.checkCancellation(); try await bring(x) }
+                UserDefaults.standard.set(n.release, forKey: "home.release"); last = Date().timeIntervalSince1970; UserDefaults.standard.set(last, forKey: "home.last"); waiting = []
+                doing = "بخبّر الكمبيوتر…"; await tell()
+            } catch is CancellationError { problem = "وقفت. بتكمّل من مكانها لما تكبس «حدّث» كمان مرة." } catch { problem = error.localizedDescription }
+        }
+    }
+
+    private func bring(_ x: Item) async throws {
+        doing = ["brain": "عقلها الجديد", "picture": "صورها", "part": "ملفات كبيرة", "face": "وجهها"][x.kind] ?? "تفاصيل صغيرة"; part = 0
+        let file = Self.folder.appending(path: x.sha.prefix(24) + ".part")
+        if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
+        let h = try FileHandle(forWritingTo: file); defer { try? h.close() }
+        var at = Int64(try h.seekToEnd()); if at > x.size { try h.truncate(atOffset: 0); at = 0 }
+        var tries = 0
+        while at < x.size {
+            try Task.checkCancellation()
+            let n = min(8 << 20, x.size - at)
+            do { let d = try await ask("/f?id=\(x.id)&o=\(at)&n=\(n)"); guard d.count == Int(n) else { throw URLError(.badServerResponse) }; try h.write(contentsOf: d); at += n; tries = 0 }
+            catch is CancellationError { throw CancellationError() } catch { tries += 1; if tries > 5 { throw error }; guard await pause(Double(tries) * 1.5) else { throw CancellationError() } }
+            part = Double(at) / Double(max(1, x.size))
+        }
+        try h.close()
+        if x.size > 50_000_000 { doing = "بفحص إنه وصل كامل…" }
+        let sum = await Task.detached { Self.sum(file) }.value
+        guard sum == x.sha else { try? FileManager.default.removeItem(at: file); throw MindError(errorDescription: "وصل إشي ناقص. اكبس «حدّث» كمان مرة.") }
+        try take(x, file)
+        have[x.id] = x.sha
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    private func take(_ x: Item, _ file: URL) throws {
+        let chat = ChatModel.shared
+        switch x.kind {
+        case "profile": if let j = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON { chat.take("profile", j) }
+        case "words": if let j = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON { chat.take("words", j) }
+        case "face": try? FileManager.default.removeItem(at: Self.facePicture); try FileManager.default.moveItem(at: file, to: Self.facePicture); HerFace.fresh(); chat.objectWillChange.send()
+        case "picture": let d = try Data(contentsOf: file); if Self.oneFace(d) { chat.take(picture: d, about: x.meta?.about ?? "", id: x.id) }
+        case "part":
+            let to = place(x); try? FileManager.default.removeItem(at: to); try FileManager.default.moveItem(at: file, to: to)
+            if x.meta?.key == "helper" { ModelStore.shared.arrived() } else { PartsStore.shared.refresh() }
+        case "brain": try ModelStore.shared.installOwn(moving: file)
+        default: break
+        }
+    }
+
+    /// A drawing with two heads or strangers in it is not sent to him.
+    nonisolated static func oneFace(_ d: Data) -> Bool {
+        let r = VNDetectFaceRectanglesRequest(); guard (try? VNImageRequestHandler(data: d).perform([r])) != nil else { return true }
+        return (r.results ?? []).filter { $0.boundingBox.width > 0.08 }.count <= 1
+    }
+    nonisolated static func sum(_ u: URL) -> String {
+        guard let h = try? FileHandle(forReadingFrom: u) else { return "" }; defer { try? h.close() }
+        var s = SHA256()
+        while true { let more: Bool = autoreleasepool { guard let d = try? h.read(upToCount: 4 << 20), !d.isEmpty else { return false }; s.update(data: d); return true }; if !more { break } }
+        return s.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func tell() async {
+        let j: JSON = ["app": ChatModel.version, "brain": ModelStore.shared.ownNumber, "got": UserDefaults.standard.integer(forKey: "home.release"), "held": ChatModel.shared.held(), "left": ChatModel.shared.albumReady]
+        if let d = try? JSONSerialization.data(withJSONObject: j) { _ = try? await ask("/say", body: d, quick: true) }
+    }
+
+    /// A locked copy of everything, kept on his computer. Its password stays with him.
+    func backup(password: String) {
+        guard doing == nil else { return }
+        problem = nil; doing = "بجهّز النسخة…"; part = 0
+        work = Task {
+            defer { doing = nil; work = nil }
+            do {
+                let made = try ChatModel.shared.exportBackup(password: password), h = try FileHandle(forReadingFrom: made.url), all = try h.seekToEnd(); try h.seek(toOffset: 0)
+                defer { try? h.close(); try? FileManager.default.removeItem(at: made.url) }
+                var at: UInt64 = 0; doing = "ببعت النسخة للكمبيوتر…"
+                while at < all { try Task.checkCancellation(); let d = try h.read(upToCount: 8 << 20) ?? Data(); if d.isEmpty { break }; _ = try await ask("/backup?o=\(at)&last=\(at + UInt64(d.count) >= all ? 1 : 0)", body: d); at += UInt64(d.count); part = Double(at) / Double(all) }
+                problem = "النسخة صارت على الكمبيوتر."
+            } catch is CancellationError {} catch { problem = error.localizedDescription }
+        }
+    }
+}

@@ -18,7 +18,44 @@ final class ModelStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
     @Published var problem: String?
     var backgroundDone: (() -> Void)?
 
+    /// The older brain: talks until hers arrives, then only helps silently.
     let file = URL.documentsDirectory.appending(path: "\(Persona.id)-gemma4-e2b.gguf")
+    /// Her own, from his books. The one before it stays until the next arrives.
+    let ownFile = URL.documentsDirectory.appending(path: "\(Persona.id)-own.gguf")
+    let ownBefore = URL.documentsDirectory.appending(path: "\(Persona.id)-own-before.gguf")
+    @Published private(set) var ownNumber = UserDefaults.standard.integer(forKey: "brain.number")
+    var beforeNumber: Int { FileManager.default.fileExists(atPath: ownBefore.path) ? UserDefaults.standard.integer(forKey: "brain.before") : 0 }
+    var helperReady: Bool { Self.looksLikeModel(file) }
+    var talk: URL { Self.looksLikeModel(ownFile) ? ownFile : file }
+
+    /// Hers carries its name and number at the front of the file.
+    static func number(of url: URL) -> Int? {
+        guard let h = try? FileHandle(forReadingFrom: url), let head = try? h.read(upToCount: 1 << 20) else { return nil }
+        try? h.close()
+        guard head.prefix(4) == Data("GGUF".utf8), let r = head.range(of: Data("hers.brain ".utf8)) else { return nil }
+        return Int(String(decoding: head[r.upperBound...].prefix(6).prefix { $0 >= 48 && $0 <= 57 }, as: UTF8.self)) ?? 0
+    }
+    /// The new one is in place only when it is whole; the old one steps aside and is not thrown away.
+    func installOwn(moving part: URL) throws {
+        guard let n = Self.number(of: part) else { throw MindError(errorDescription: "هاد مش ملف عقلها.") }
+        let f = FileManager.default
+        if f.fileExists(atPath: ownFile.path) { try? f.removeItem(at: ownBefore); try f.moveItem(at: ownFile, to: ownBefore); UserDefaults.standard.set(ownNumber, forKey: "brain.before") }
+        do { try f.moveItem(at: part, to: ownFile) } catch { if f.fileExists(atPath: ownBefore.path) { try? f.moveItem(at: ownBefore, to: ownFile) }; throw error }
+        for var u in [ownFile, ownBefore] where f.fileExists(atPath: u.path) { var v = URLResourceValues(); v.isExcludedFromBackup = true; try? u.setResourceValues(v) }
+        setNumber(n); refresh()
+        Task { @MainActor in await ChatModel.shared.changed() }
+    }
+    /// The one before comes back, and the newer one waits in its place.
+    func swapBack() {
+        let f = FileManager.default, third = ownFile.appendingPathExtension("swap"), n = ownNumber, b = beforeNumber
+        guard f.fileExists(atPath: ownBefore.path) else { return }
+        do {
+            try f.moveItem(at: ownFile, to: third); try f.moveItem(at: ownBefore, to: ownFile); try f.moveItem(at: third, to: ownBefore)
+            UserDefaults.standard.set(n, forKey: "brain.before"); setNumber(b)
+            Task { @MainActor in await ChatModel.shared.changed() }
+        } catch { problem = "ما زبط: \(error.localizedDescription)" }
+    }
+    private func setNumber(_ n: Int) { ownNumber = n; UserDefaults.standard.set(n, forKey: "brain.number") }
     private let resumeFile = URL.cachesDirectory.appending(path: "\(Persona.id)-gemma4-e2b.resume")
     private var task: URLSessionDownloadTask?
     private var lastUpdate = Date.distantPast
@@ -47,8 +84,8 @@ final class ModelStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
     }
 
     private func refresh() {
-        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? UInt64) ?? nil
-        if let size, Self.looksLikeModel(file) { state = .ready(size: size) } else { state = .missing }
+        let size = (try? FileManager.default.attributesOfItem(atPath: talk.path)[.size] as? UInt64) ?? nil
+        if let size, Self.looksLikeModel(talk) { state = .ready(size: size) } else { state = .missing }
     }
 
     private static func looksLikeModel(_ url: URL) -> Bool {
@@ -138,7 +175,9 @@ final class ModelStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
             do {
                 guard Self.looksLikeModel(url) else { throw CocoaError(.fileReadCorruptFile) }
                 try FileManager.default.copyItem(at: url, to: part)
-                DispatchQueue.main.async { self.install(moving: part) }
+                DispatchQueue.main.async {
+                    if Self.number(of: part) != nil { do { try self.installOwn(moving: part) } catch { self.problem = error.localizedDescription; self.refresh() } } else { self.install(moving: part) }
+                }
             } catch {
                 try? FileManager.default.removeItem(at: part)
                 DispatchQueue.main.async {
@@ -151,8 +190,7 @@ final class ModelStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
 
     private func install(moving source: URL) {
         do {
-            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
-            try FileManager.default.moveItem(at: source, to: file)
+            if FileManager.default.fileExists(atPath: file.path) { _ = try FileManager.default.replaceItemAt(file, withItemAt: source) } else { try FileManager.default.moveItem(at: source, to: file) }
             var target = file
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
@@ -162,6 +200,8 @@ final class ModelStore: NSObject, ObservableObject, URLSessionDownloadDelegate {
         }
         refresh()
     }
+
+    func arrived() { refresh() }
 
     func delete() {
         try? FileManager.default.removeItem(at: file)

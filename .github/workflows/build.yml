@@ -71,10 +71,10 @@ jobs:
           mkdir -p out/Payload && cp -R build/dd/Build/Products/Release-iphoneos/Room.app out/Payload/
           ./scripts/pack-app.sh out/Payload/Room.app iphoneos
           plutil -p out/Payload/Room.app/Info.plist
-          cd out && zip -qry Room-0.5.ipa Payload && ls -l Room-0.5.ipa
+          cd out && zip -qry Room-0.6.ipa Payload && ls -l Room-0.6.ipa
       - name: Publish the empty app
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "build-${{ github.run_number }}" out/Room-0.5.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" -t "Build ${{ github.run_number }}" -n "Unsigned, empty app."
+        run: gh release create "build-${{ github.run_number }}" out/Room-0.6.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" -t "Build ${{ github.run_number }}" -n "Unsigned, empty app."
       - name: Run it in a simulated iPhone
         run: |
           set -o pipefail
@@ -91,6 +91,18 @@ jobs:
           xcrun simctl launch $ID com.silentstorm.room; sleep 8; xcrun simctl io $ID screenshot start.png
           xcrun simctl spawn $ID launchctl list | grep -q com.silentstorm.room && echo "APP STAYS OPEN"
           grep -aq "SELFTEST DONE 0 failed" selftest.txt
+      - name: From the computer to the phone
+        run: |
+          (cd home && go build -o ../homeprog .)
+          HOME_ROOT=$PWD/h HOME_TOKEN=tk ./homeprog & sleep 3
+          do() { curl -fsS -H 'X-Home: 1' -X POST "http://127.0.0.1:47110/$1&k=tk" "${@:2}"; echo; }
+          python3 -c "import os;open('b.gguf','wb').write(b'GGUF'+b'x'*40+b'hers.brain 1\0'+os.urandom(23_000_000))"
+          do "up/brain?name=Yg" --data-binary @b.gguf; do "up/pic?name=Yg" --data-binary @home/seed/face.png
+          do "do/brain?x=1" -d '{"num":1,"send":true}'; do "do/words?x=1" -d '{"list":"no","word":"تجربة"}'; do "do/release?x=1" -d '{}'
+          LINK=$(do "do/all?x=1" -d '{}' | python3 -c "import json,sys;d=json.load(sys.stdin);k=d['phone']['link'];print(k.split('?')[0]+'?h=127.0.0.1&'+k.split('&',1)[1])")
+          ID=$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1); xcrun simctl terminate $ID com.silentstorm.room || true; xcrun simctl launch $ID com.silentstorm.room -demo house -pair "$LINK"
+          for i in $(seq 1 40); do sleep 2; do "do/all?x=1" -d '{}' | python3 -c "import json,sys;p=json.load(sys.stdin)['phone'];print('PHONE',p['app'],p['brain'],p['got']==p['release'],p['left']);sys.exit(0 if p['got']==p['release'] and p['brain']==1 else 1)" && break; done
+          xcrun simctl io $ID screenshot home-done.png; pkill homeprog; [ $i -lt 40 ]
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "simulator", path: "*.png", retention-days: 7, if-no-files-found: ignore }
@@ -98,5 +110,5 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           ID=$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1)
-          for p in chat her settings wall status memories setup hint files lock call night; do [ $p = night ] && xcrun simctl ui $ID appearance dark; xcrun simctl terminate $ID com.silentstorm.room 2>/dev/null || true; xcrun simctl launch $ID com.silentstorm.room -demo $p; sleep 6; xcrun simctl io $ID screenshot screen-$p.png; done
+          for p in chat her me house settings wall status memories setup hint help lock call night; do [ $p = night ] && xcrun simctl ui $ID appearance dark; xcrun simctl terminate $ID com.silentstorm.room 2>/dev/null || true; xcrun simctl launch $ID com.silentstorm.room -demo $p; sleep 6; xcrun simctl io $ID screenshot screen-$p.png; done
           gh release upload "build-${{ github.run_number }}" screen-*.png -R "$GITHUB_REPOSITORY" --clobber

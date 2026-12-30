@@ -81,7 +81,7 @@
             o = "# " + head + "\n";
             for (auto & r : rows) {
                 const long long t = r["at"]; if (t - before > 4 * 3600) o += "# " + when_line(t) + ".\n"; before = t;
-                string say = on_page(r); if (say.empty()) continue; for (char & c : say) if (c == '\n') c = ' ';
+                string say = on_page(r); if (say.empty()) continue; if (&r == &rows.back() && r["mine"] == 1 && asks_time(r["text"])) o += "# الساعة " + spoken_time(local(now, off)) + ".\n"; for (char & c : say) if (c == '\n') c = ' ';
                 o += (r["mine"] == 1 ? him : me) + " " + say + "\n";
             }
             if (first && (!hint.empty() || at - before > 4 * 3600)) o += "# " + when_line(at) + "." + (hint.empty() ? "" : " " + calm(hint)) + "\n";
@@ -91,24 +91,42 @@
         for (auto & x : tune().value("life", json::array())) who += "\n- " + x.get<string>();
         o = "<|turn>system\n" + (child ? string("إنتِ بنت كبيرة ولطيفة. ولد صغير ماسك تلفون شب بتعرفيه وبيكتبلك. بتحكي معه بلطف وبساطة.") : who + "\nهسا: " + head) + "<turn|>\n";
         int side = -1; auto speak = [&](int who_, const string & t) { if (side == who_) { o += "\n" + t; return; } if (side >= 0) o += "<turn|>\n"; o += who_ ? "<|turn>user\n" : "<|turn>model\n"; o += t; side = who_; };
-        for (auto & r : rows) { const string say = on_page(r); if (say.empty()) continue; if (side < 0 && r["mine"] == 0) speak(1, "(فتح المحادثة)"); speak(r["mine"] == 1, say); }
+        for (auto & r : rows) { string say = on_page(r); if (say.empty()) continue; if (&r == &rows.back() && r["mine"] == 1 && asks_time(r["text"])) say += "\n(الساعة " + spoken_time(local(now, off)) + ")"; if (side < 0 && r["mine"] == 0) speak(1, "(فتح المحادثة)"); speak(r["mine"] == 1, say); }
         if (first) speak(1, "(هو ساكت، " + when_line(at) + (hint.empty() ? "" : ". " + calm(hint)) + ". رسالة منك إله)");
         if (side >= 0) o += "<turn|>\n";
         return {o + "<|turn>model\n", true, {"<turn|>"}};
     }
+    // The words of something planned: a reminder keeps its hour, anything else is hers alone.
+    json own_put(const string & table, long long id, const string & words_) {
+        const bool up = table == "status"; auto r = run(up ? "SELECT at, text, extra FROM status WHERE id=?" : "SELECT at, text, extra FROM message WHERE id=?", {id}); if (r.empty() || r[0]["extra"].is_null()) return {{"text", ""}};
+        json x = json::parse(r[0]["extra"].get<string>()); const string fact = x.value("fact", r[0]["text"].get<string>()); string t = trim(words_);
+        if (x.value("must", false) && !fact.empty()) { const size_t a = fact.find("الساعة "); const string hour_ = a == string::npos ? "" : plain(fact.substr(a + strlen("الساعة "))); if ((!hour_.empty() && plain(t).find(hour_) == string::npos) || overlap(stems(fact), stems(t)) < 0.34) t = ""; }
+        x["fact"] = fact; x["tries"] = x.value("tries", 0) + 1; if (!t.empty()) x["worded"] = true;
+        if (up) run("UPDATE status SET text=?, extra=? WHERE id=?", {t, t.empty() ? json(x.dump()) : json(nullptr), id}); else run("UPDATE message SET text=?, extra=? WHERE id=?", {t.empty() ? json(fact) : json(t), x.dump(), id});
+        return {{"text", t}, {"at", r[0]["at"]}};
+    }
     json raw_page(const json & q) {
-        const bool first = q.value("kind", "reply") != "reply", raw = q.value("raw", true); const long long at = q.value("at", now);
+        const string kind = q.value("kind", "reply");
+        if (kind == "warm") { sheet s = write_page(q.value("raw", true), false, "", now); const string end = s.special ? string("<|turn>model\n") : her_name + ":"; s.text.resize(s.text.size() - end.size()); return {{"waiting", true}, {"text", s.text}, {"special", s.special}}; }
+        if (kind == "sample") { sheet s = write_page(q.value("raw", true), false, "", now); const string end = s.special ? string("<|turn>model\n") : her_name + ":"; s.text.resize(s.text.size() - end.size()); s.text += (s.special ? "<|turn>user\n" + calm(q.at("text")) + "<turn|>\n" : "هو: " + calm(q.at("text")) + "\n") + end; return {{"waiting", true}, {"text", s.text}, {"special", s.special}, {"stops", s.stops}, {"limit", 80}}; }
+        const bool first = kind != "reply", raw = q.value("raw", true); const long long at = q.value("at", now);
         const string text = unanswered(); if (!first && text.empty()) { auto l = run("SELECT mine FROM message WHERE at<=? AND kind!='later' ORDER BY at DESC, id DESC LIMIT 1", {now}); if (l.empty() || l[0]["mine"] != 1) return {{"waiting", false}}; }
         if (first && guard() == 2) return {{"waiting", false}};
         const sheet s = write_page(raw, first, q.value("hint", ""), at); const string w = wants(text);
         return {{"waiting", true}, {"text", s.text}, {"special", s.special}, {"stops", s.stops}, {"plain", text}, {"wants", guard() == 2 || w == "no" || w == "longing" || w == "story" ? "" : w}, {"limit", 260}};
+    }
+    // The older brain wraps what it says: stars, quotes, a line that only tells what it is doing.
+    static string tidy_old(string t) {
+        for (auto x : {"**", "\"", "«", "»", "“", "”"}) t = replaced(t, x, ""); t = trim(t);
+        if (!t.empty() && t[0] == '(' && t.back() == ')' && t.find(':') == string::npos) return "";
+        return t;
     }
     // What she wrote, cut into messages. Not a word is changed. A sentence is left out only for one of the three limits.
     json raw_done(const json & q) {
         const string me = her_name + ":"; string all = q.at("text"), line; json parts = json::array(), marks = json::array(); int dropped = 0; string why;
         std::istringstream in(all); bool begun = false;
         while (std::getline(in, line)) {
-            line = trim(line);
+            line = trim(line); if (!q.value("raw", true)) line = tidy_old(line);
             if (line.rfind(me, 0) == 0) line = trim(line.substr(me.size())); else if (line.rfind("هو:", 0) == 0 || line.rfind("#", 0) == 0) break;
             if (line.empty()) { if (begun) { if (q.value("raw", true)) break; } continue; } begun = true;
             string words_; for (size_t i = 0; i < line.size();) { // (اغنية: ...) (صورة: ...) (صوت) are things she does

@@ -2236,7 +2236,7 @@ struct room_mind {
     json own_task() {
         for (auto & r : run("SELECT id, at, text, extra FROM message WHERE kind='later' AND extra IS NOT NULL AND at>? ORDER BY at", {now + 5})) {
             const json x = json::parse(r["extra"].get<string>()); if (!x.contains("say") || x.value("worded", false) || x.value("tries", 0) >= 3) continue;
-            return {{"none", false}, {"id", r["id"]}, {"table", "message"}, {"system", system_prompt("", r["at"])}, {"hint", x.value("must", false) ? "بدها تذكره: " + x.value("fact", r["text"].is_null() ? string("") : r["text"].get<string>()) : string("")}, {"at", r["at"]}, {"prompt", own_prompt(x["say"], x.value("status", false))}};
+            return {{"none", false}, {"id", r["id"]}, {"table", "message"}, {"system", system_prompt("", r["at"])}, {"hint", x.value("must", false) ? "بدها تذكره: " + x.value("fact", r["text"].is_null() ? string("") : r["text"].get<string>()) : x["say"].get<string>().rfind("اتصلتي فيه", 0) == 0 ? string("رنّت عليه وما رد") : string("")}, {"at", r["at"]}, {"prompt", own_prompt(x["say"], x.value("status", false))}};
         }
         for (auto & r : run("SELECT id, at, extra FROM status WHERE mine=0 AND text='' AND kind='text' AND extra IS NOT NULL AND gone>? ORDER BY at", {now})) {
             const json x = json::parse(r["extra"].get<string>()); if (!x.contains("say") || x.value("tries", 0) >= 3) continue;
@@ -2520,7 +2520,7 @@ struct room_mind {
             const bool worried = feeling == "قلقانة";
             if (worried || !mind.empty()) {
                 at += (long long) (worried ? vary(2700, 4500, 16) : vary(6000, 9600, 17));
-                if (awake(at)) add("today", at, (worried ? string("كان متضايق وإنتِ لسا بالك عنده. طمني عليه.") : "لسا ببالك اللي حكالك إياه: «" + mind + "». اسأليه شو صار فيه.") + about_him, style.c_str(), worried ? "worry" : "mind"), out.back()["note"] = "mind";
+                if (awake(at)) add("today", at, (worried ? string("كان متضايق وإنتِ لسا بالك عنده. طمني عليه.") : "لسا ببالك اللي حكالك إياه: «" + mind + "». اسأليه شو صار فيه.") + about_him, style.c_str(), worried ? "worry" : "mind"), out.back()["hint"] = worried || mind.empty() ? string() : "ببالها اللي حكالها إياه: " + mind, out.back()["note"] = "mind";
             }
             at = std::max(at + 2 * 3600, now + (long long) vary(4.2 * 3600, 6 * 3600.0, 18));
             if (awake(at) && !(bye && says(last_one(), {"انام"}))) { // she misses him: a call if they do call each other, a picture, something he liked, or simply the words
@@ -2859,10 +2859,17 @@ struct room_mind {
         if (cmd == "curious_done") return curious_done(q.at("query"), q.value("found", json::object()));
         if (cmd == "page") return raw_page(q);
         if (cmd == "page_done") return raw_done(q);
+        if (cmd == "pic_pick") { // the ready picture that fits the words best, else the oldest one
+            const auto want = stems(q.value("text", "")); json best = nullptr; double top = -1;
+            for (auto & r : run("SELECT id, file, about FROM album WHERE used=0 ORDER BY made, id")) { const double v = overlap(want, stems(r["about"].is_null() ? string("") : r["about"].get<string>())); if (v > top) { top = v; best = r; } }
+            if (best.is_null() || guard() == 2) return {{"none", true}};
+            run("UPDATE album SET used=? WHERE id=?", {now, best["id"]}); return {{"none", false}, {"file", best["file"]}, {"about", best["about"]}, {"fits", top > 0}};
+        }
+        if (cmd == "own_put") return own_put(q.value("table", "message"), q.at("id"), q.at("text"));
         if (cmd == "limits") { if (q.contains("words")) set("limits", q["words"]); return {{"words", setting("limits", json::object())}, {"fixed", LIMITS_TEXT}, {"held", setting("held", json::array())}}; }
         if (cmd == "passes") return {{"passes", !barred(q.at("text"))}};
         if (cmd == "profile") { for (auto k : {"his", "hers"}) if (q.contains(k)) set((string("profile_") + k).c_str(), q[k]); return {{"his", setting("profile_his", json::object())}, {"hers", setting("profile_hers", json::object())}}; }
-        if (cmd == "guard") { if (q.contains("clear")) { guard_clear(); run("DELETE FROM setting WHERE key='doubt'"); set("sure", now); } return {{"guard", guard()}}; }
+        if (cmd == "guard") { if (q.contains("clear")) { guard_clear(); run("DELETE FROM setting WHERE key='doubt'"); set("sure", now); } const json g = setting("guard", nullptr); return {{"guard", guard()}, {"from", g.is_object() ? g["from"] : json(0)}}; }
         if (cmd == "phone_line") { // small words of a call, for what is happening at this moment
             static const std::map<string, string> what = {{"again", "هو حكى إشي بالمكالمة وما سمعتيه منيح. اطلبي منه يعيدها."}, {"back", "انقطعت المكالمة شوي ورجع هسا. رحّبي فيه بكلمة وخليه يكمّل."}, {"quiet", "إنتو بمكالمة وهو ساكت من فترة. كسّري السكوت بإشي خفيف منك، أو اسأليه وين سرح."}, {"quiet2", "إنتو بمكالمة ولسا ساكت. احكيله إنك هون ومبسوطة حتى وإنتو ساكتين."}};
             const auto f = what.find(q.value("what", "again")); if (f == what.end()) throw bad("what"); return {{"system", page()}, {"prompt", f->second + (last_words().empty() ? "" : " آخر كلامه: «" + cut(last_words(), 120) + "».") + " جملة وحدة محكية وقصيرة كثير، بدون إيموجي.\n\nالجملة:"}};
