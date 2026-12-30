@@ -1,6 +1,6 @@
 name: photos
 on: { workflow_dispatch: }
-permissions: { contents: read }
+permissions: { contents: write }
 jobs:
   find:
     runs-on: ubuntu-latest
@@ -10,4 +10,5 @@ jobs:
       - run: |
           pip install -q pillow --break-system-packages
           python3 tools/photos.py pics maqluba="maqluba" musakhan="musakhan" hummus="hummus plate" falafel="falafel plate" mansaf="mansaf" pizza="pizza margherita" kunafa="knafeh nabulsi" coffee="arabic coffee cup" cat="cat on sofa" car="red car parked street" blue="blue car parked" street="street rain night" boxes="cardboard boxes warehouse" paper="handwritten arabic note paper" dog="dog beach" laptop="laptop desk"
-      - { uses: actions/upload-artifact@v4, with: { name: photos, path: pics/*.jpg, retention-days: 5 } }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create pics-${{ github.run_number }} pics/*.jpg -R "$GITHUB_REPOSITORY" -t "pics ${{ github.run_number }}" -n "free pictures from Wikimedia Commons, for a test"
