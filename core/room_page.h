@@ -84,7 +84,7 @@
         static thread_local vector<old> all; static thread_local const void * whose = nullptr; static thread_local string stamp;
         auto edge = run("SELECT count(*) n, coalesce(max(id),0) m, coalesce(sum(length(text)),0) l FROM message WHERE id<? AND kind!='later'", {from})[0]; const string st = edge.dump();
         if (whose != this || stamp != st) { all.clear(); whose = this; stamp = st;
-            for (auto & r : run("SELECT id, mine, text, at, media, extra FROM message WHERE id<? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY id DESC LIMIT 40000", {from})) { r["reply_to"] = nullptr; string t = on_page(r); if (t.empty()) continue; for (char & c : t) if (c == '\n') c = ' '; all.push_back({r["id"], r["mine"].get<int>(), t, r["at"], stems(t)}); } std::reverse(all.begin(), all.end()); }
+            for (auto & r : run("SELECT id, mine, text, at, media, extra FROM message WHERE id<? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY id DESC LIMIT 100000", {from})) { r["reply_to"] = nullptr; string t = on_page(r); if (t.empty()) continue; for (char & c : t) if (c == '\n') c = ' '; all.push_back({r["id"], r["mine"].get<int>(), t, r["at"], stems(t)}); } std::reverse(all.begin(), all.end()); }
         if (all.empty()) return known;
         std::map<string, int> often; for (auto & m : all) for (auto & w : q) often[w] += (int) m.has.count(w);
         double whole = 0; auto worth_ = [&](const string & w) { return std::log(1.0 + (double) (all.size() + 20) / (1.0 + often[w])); }; for (auto & w : q) if (often[w]) whole += worth_(w); // a word never said before says nothing
