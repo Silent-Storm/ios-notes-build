@@ -20,4 +20,4 @@ jobs:
           import sys,glob; from PIL import Image
           want='${{ inputs.names }}'.split() or [f[5:-4] for f in sorted(glob.glob('pics/*.jpg')) if 'sheet' not in f]
           for n in want: i=Image.open(f'pics/{n}.jpg').convert('RGB'); open(n+'.rgb','wb').write(i.tobytes()); print(f'{n}:{i.width}:{i.height}:{n}.rgb')
-          "); ./see brain.gguf eyes.gguf نور $A
+          "); for L in 280 560; do echo "LOOK $L"; LOOK=$L ./see brain.gguf eyes.gguf نور $A; done
