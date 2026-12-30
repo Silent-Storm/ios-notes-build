@@ -67,19 +67,51 @@
         if (media == "photo") { const string a = calm(x.value("about", "")); t = (a.empty() ? string("(صورة)") : "(صورة: " + a + ")") + (text.empty() ? "" : " " + text); }
         else if (media == "link") t = "(اغنية: " + calm(x.value("title", "")) + ")" + (text.empty() ? "" : " " + text);
         else if (media == "call") return "";
+        if (r.contains("reply_to") && !r["reply_to"].is_null()) { auto w = run("SELECT mine, text, media, extra, id FROM message WHERE id=?", {r["reply_to"]}); if (!w.empty() && (guard() != 2 || w[0]["id"].get<long long>() >= page_from(false))) { // the very message he answers
+            json y = w[0]; y["reply_to"] = nullptr; string said = on_page(y); for (char & c : said) if (c == '\n') c = ' '; if (!said.empty()) t = "(رد على " + string(y["mine"] == 1 ? "كلامه" : "كلامها") + ": «" + cut(said, 160) + "») " + t; } }
         if (x.contains("status")) { const json & s = x["status"]; const string w = calm(s.value("text", "")), a = calm(s.value("about", "")); t = "(رد على " + string(r["mine"] == 1 ? "حالتك" : "حالته") + (w.empty() && a.empty() ? "" : ": " + (w.empty() ? a : w)) + ") " + t; }
         return t;
+    }
+    // What was said long ago and fits what he says now, word for word. Everything they ever wrote is searched; only what is not on the page any more is brought.
+    string remembered(const string & text, long long from) {
+        if (guard() == 2 || trim(text).empty()) return "";
+        static const std::set<string> light = stems("معي عندي بدي اشي ولا لسا يعني طيب ماشي تمام اه آه حبيبتي حبيبي والله هيك هون هناك وين بتتذكري فاكره تتذكري حكيتلك قلتلك قلت حكيت بحكي بعرف بتعرفي عملت اعمل بعمل صار يصير رح راح منيح حلو يوم مبارح امبارح بكرا");
+        auto q = stems(text); for (auto & w : light) q.erase(w); if (q.empty()) return "";
+        const bool asks = says(text, {"بتتذكر*", "تتذكر*", "فاكره", "متذكره", "حكيتلك", "قلتلك", "خبرتك"});
+        struct old { long long id; int mine; string text; long long at; std::set<string> has; };
+        static thread_local vector<old> all; static thread_local const void * whose = nullptr; static thread_local string stamp;
+        auto edge = run("SELECT count(*) n, coalesce(max(id),0) m, coalesce(sum(length(text)),0) l FROM message WHERE id<? AND kind!='later'", {from})[0]; const string st = edge.dump();
+        if (whose != this || stamp != st) { all.clear(); whose = this; stamp = st;
+            for (auto & r : run("SELECT id, mine, text, at, media, extra FROM message WHERE id<? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY id DESC LIMIT 40000", {from})) { r["reply_to"] = nullptr; string t = on_page(r); if (t.empty()) continue; for (char & c : t) if (c == '\n') c = ' '; all.push_back({r["id"], r["mine"].get<int>(), t, r["at"], stems(t)}); } std::reverse(all.begin(), all.end()); }
+        if (all.empty()) return "";
+        std::map<string, int> often; for (auto & m : all) for (auto & w : q) often[w] += (int) m.has.count(w);
+        double whole = 0; auto worth_ = [&](const string & w) { return std::log(1.0 + (double) (all.size() + 20) / (1.0 + often[w])); }; for (auto & w : q) if (often[w]) whole += worth_(w); // a word never said before says nothing
+        const int rare = std::max(3, (int) all.size() / 150);
+        vector<std::pair<double, size_t>> hits;
+        for (size_t i = 0; i < all.size(); ++i) { double v = 0; int n = 0, few = 0; for (auto & w : q) if (all[i].has.count(w)) { v += worth_(w); ++n; few += often[w] <= rare; }
+            if (!n || (!few && !asks) || (n < 2 && q.size() > 1 && !asks && v < 0.55 * whole) || v < (asks ? 0.3 : 0.45) * whole || v < 1.2) continue;
+            v += (all[i].mine ? 0.3 : 0) - 0.02 * (double) all[i].has.size() + (all[i].text.find("؟") == string::npos && !says(all[i].text, {"شو", "وين", "ليش", "مين", "كيف"}) ? 0.4 : 0); hits.push_back({v, i}); }
+        std::stable_sort(hits.begin(), hits.end(), [](auto & a, auto & b) { return a.first != b.first ? a.first > b.first : a.second > b.second; });
+        string o; std::set<size_t> used; int n = 0; const long long today = local(now, off).daynum;
+        for (auto & h : hits) { if (n >= 2) break; const size_t i = h.second; if (used.count(i) || barred(all[i].text)) continue; bool again = false; for (size_t u : used) again |= close(all[u].text, all[i].text) > 0.8; if (again) continue;
+            string part = string(all[i].mine ? "هو حكى" : "هي حكت") + " «" + cut(all[i].text, 140) + "»"; used.insert(i);
+            if (i + 1 < all.size() && all[i + 1].mine != all[i].mine && all[i + 1].at - all[i].at < 1800 && !barred(all[i + 1].text)) { part += string(all[i + 1].mine ? "، وهو حكى" : "، وهي حكت") + " «" + cut(all[i + 1].text, 90) + "»"; used.insert(i + 1); }
+            o += "# بتتذكر من " + ago(today - local(all[i].at, off).daynum) + ": " + part + ".\n"; ++n; }
+        return o;
     }
     struct sheet { string text; bool special; json stops; };
     // hint: what is happening, when she writes first (a reminder she promised, a song she found). It is told as a fact, never as an order.
     sheet write_page(bool raw, bool first, const string & hint, long long at) {
         const bool child = guard() == 2; const long long from = page_from(true);
-        auto rows = run("SELECT id, mine, text, at, media, extra FROM message WHERE id>=? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY at, id", {from});
+        auto rows = run("SELECT id, mine, text, at, media, extra, reply_to FROM message WHERE id>=? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY at, id", {from});
         const string head = child ? "ولد صغير ماسك التلفون." : when_line(rows.empty() ? at : rows[0]["at"].get<long long>()) + "." + known_line();
         const string him = "هو:", me = her_name + ":"; string o; long long before = rows.empty() ? at : rows[0]["at"].get<long long>();
+        long long ask = -1; string asked; for (auto it = rows.rbegin(); it != rows.rend() && (*it)["mine"] == 1; ++it) { ask = (*it)["id"]; asked = on_page(*it) + "\n" + asked; }
+        const string old_ = child || ask < 0 ? "" : remembered(asked, from);
         if (raw) {
             o = "# " + head + "\n";
             for (auto & r : rows) {
+                if (r["id"] == ask) o += old_;
                 const long long t = r["at"]; if (t - before > 4 * 3600) o += "# " + when_line(t) + ".\n"; before = t;
                 string say = on_page(r); if (say.empty()) continue; if (&r == &rows.back() && r["mine"] == 1 && asks_time(r["text"])) o += "# الساعة " + spoken_time(local(now, off)) + ".\n"; for (char & c : say) if (c == '\n') c = ' ';
                 o += (r["mine"] == 1 ? him : me) + " " + say + "\n";
@@ -89,7 +121,7 @@
         }
         string who = tune().value("sheet", string("إنتِ ") + her_name + "، بنت كبيرة بتراسل شب بتعرفه منيح عالواتساب. بتكتبي فلسطيني، رسائل قصيرة وعادية.");
         for (auto & x : tune().value("life", json::array())) who += "\n- " + x.get<string>();
-        o = "<|turn>system\n" + (child ? string("إنتِ بنت كبيرة ولطيفة. ولد صغير ماسك تلفون شب بتعرفيه وبيكتبلك. بتحكي معه بلطف وبساطة.") : who + "\nهسا: " + head) + "<turn|>\n";
+        o = "<|turn>system\n" + (child ? string("إنتِ بنت كبيرة ولطيفة. ولد صغير ماسك تلفون شب بتعرفيه وبيكتبلك. بتحكي معه بلطف وبساطة.") : who + "\nهسا: " + head + (old_.empty() ? "" : "\n" + old_)) + "<turn|>\n";
         int side = -1; auto speak = [&](int who_, const string & t) { if (side == who_) { o += "\n" + t; return; } if (side >= 0) o += "<turn|>\n"; o += who_ ? "<|turn>user\n" : "<|turn>model\n"; o += t; side = who_; };
         for (auto & r : rows) { string say = on_page(r); if (say.empty()) continue; if (&r == &rows.back() && r["mine"] == 1 && asks_time(r["text"])) say += "\n(الساعة " + spoken_time(local(now, off)) + ")"; if (side < 0 && r["mine"] == 0) speak(1, "(فتح المحادثة)"); speak(r["mine"] == 1, say); }
         if (first) speak(1, "(هو ساكت، " + when_line(at) + (hint.empty() ? "" : ". " + calm(hint)) + ". رسالة منك إله)");
