@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,7 +28,7 @@ import (
 //go:embed ui seed limits.txt loans.txt train
 var inside embed.FS
 
-const version = "1.2"
+const version = "1.3"
 
 type M = map[string]any
 
@@ -48,36 +49,39 @@ var (
 )
 
 type State struct {
-	Books    map[string]*Book  `json:"books"`
-	Next     int               `json:"next"`
-	Brains   []*Brain          `json:"brains"`
-	Talk     int               `json:"talk"`  // the brain he talks with here
-	Send     int               `json:"send"`  // the brain chosen for the phone
-	Words    Words             `json:"words"` // his own two lists
-	Profile  map[string]string `json:"profile"`
-	LifeIn   bool              `json:"life_in"` // her life file goes into the training
-	Sections []string          `json:"sections"`
-	World    []*Thing          `json:"world"`
-	Cards    []*Card           `json:"cards"`
-	Pics     []*Pic            `json:"pics"`
-	Mine     []*Pic            `json:"mine"` // his own pictures
-	Prompts  []*Prompt         `json:"prompts"`
-	Tail     string            `json:"tail"` // what he always adds to a prompt
-	Wishes   []*Wish           `json:"wishes"`
-	Auto     bool              `json:"auto"` // what she wished for goes to her at once, without his look
-	Phone    Phone             `json:"phone"`
-	Kaggle   Kaggle            `json:"kaggle"`
-	Job      Job               `json:"job"`
-	Months   Months            `json:"months"`
-	Exam     string            `json:"exam"`
-	Parts    []string          `json:"parts"` // big files offered to the phone
-	Release  int64             `json:"release"`
-	Threads  int               `json:"threads"`
-	Nerve    *Nerve            `json:"nerve"`
-	NerveBefore *Nerve         `json:"nerve_before"`
-	Swaps    []Swap            `json:"swaps"` // his words instead of theirs, in every book
-	Design   Design            `json:"design"`
-	Stars    map[string]int    `json:"stars"` // talks he marked, by what they say
+	Books       map[string]*Book  `json:"books"`
+	Next        int               `json:"next"`
+	Brains      []*Brain          `json:"brains"`
+	Talk        int               `json:"talk"`  // the brain he talks with here
+	Send        int               `json:"send"`  // the brain chosen for the phone
+	Words       Words             `json:"words"` // his own two lists
+	Profile     map[string]string `json:"profile"`
+	LifeIn      bool              `json:"life_in"` // her life file goes into the training
+	Sections    []string          `json:"sections"`
+	World       []*Thing          `json:"world"`
+	Cards       []*Card           `json:"cards"`
+	Pics        []*Pic            `json:"pics"`
+	Mine        []*Pic            `json:"mine"` // his own pictures
+	Prompts     []*Prompt         `json:"prompts"`
+	Tail        string            `json:"tail"` // what he always adds to a prompt
+	Wishes      []*Wish           `json:"wishes"`
+	Auto        bool              `json:"auto"` // what she wished for goes to her at once, without his look
+	Phone       Phone             `json:"phone"`
+	Kaggle      Kaggle            `json:"kaggle"`
+	Job         Job               `json:"job"`
+	Months      Months            `json:"months"`
+	Exam        string            `json:"exam"`
+	Parts       []string          `json:"parts"` // big files offered to the phone
+	Release     int64             `json:"release"`
+	Threads     int               `json:"threads"`
+	Nerve       *Nerve            `json:"nerve"`
+	NerveBefore *Nerve            `json:"nerve_before"`
+	Swaps       []Swap            `json:"swaps"` // his words instead of theirs, in every book
+	Design      Design            `json:"design"`
+	SwapBack    string            `json:"swap_back"`
+	Names       []string          `json:"names"` // other ways he is called
+	Hide        []string          `json:"hide"`  // names and places he wants to be warned of before the training
+	Stars       map[string]int    `json:"stars"` // talks he marked, by what they say
 }
 type Words struct {
 	Ok []string `json:"ok"`
@@ -107,7 +111,7 @@ func writeSafe(p string, b []byte) error {
 }
 
 func load() {
-	st = State{Books: map[string]*Book{}, Next: 1, Profile: map[string]string{}, Sections: []string{"هي", "بيتها", "خزانتها", "أماكنها"}, Exam: "السلام عليكم\nكيفك\nوينك\nتعبان\nشو بتعملي\nاشتقتلك\nزهقان\nشو اكلتي\nبدي أنام\nصباح الخير"}
+	st = State{Books: map[string]*Book{}, Next: 1, Profile: map[string]string{}, Sections: []string{"هي", "بيتها", "خزانتها", "أماكنها", "إكسسواراتها", "شنطها وجزمها", "أغراضها"}, Exam: "السلام عليكم\nكيفك\nوينك\nتعبان\nشو بتعملي\nاشتقتلك\nزهقان\nشو اكلتي\nبدي أنام\nصباح الخير"}
 	b, err := os.ReadFile(path("ملفات البرنامج", "state.json"))
 	if err == nil && json.Unmarshal(b, &st) != nil {
 		if o, e := os.ReadFile(path("ملفات البرنامج", "state.yesterday.json")); e == nil {
@@ -122,6 +126,11 @@ func load() {
 	if st.Profile == nil {
 		st.Profile = map[string]string{}
 	}
+	for _, n := range []string{"إكسسواراتها", "شنطها وجزمها", "أغراضها"} {
+		if !slices.Contains(st.Sections, n) {
+			st.Sections = append(st.Sections, n)
+		}
+	}
 	if len(st.Phone.Key) == 0 {
 		k := make([]byte, 32)
 		rand.Read(k)
@@ -133,6 +142,7 @@ func load() {
 		}
 		seedCards()
 	}
+	nerveFirst()
 	if _, e := os.Stat(path("مين هي.txt")); e != nil {
 		if s, e := inside.ReadFile("seed/life.txt"); e == nil {
 			writeSafe(path("مين هي.txt"), s)
@@ -249,6 +259,9 @@ func routes() http.Handler {
 		http.SetCookie(w, &http.Cookie{Name: "home", Value: page, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data: blob:")
+		if r.URL.Path == "/maker.html" { // the maker alone may speak to Gemini, with his own key, when he presses its button
+			w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self' https://generativelanguage.googleapis.com")
+		}
 		http.FileServer(http.FS(ui)).ServeHTTP(w, r)
 	})
 	mux.HandleFunc("/file/", func(w http.ResponseWriter, r *http.Request) {
@@ -311,7 +324,7 @@ func init() {
 		life, _ := os.ReadFile(path("مين هي.txt"))
 		return M{"who": who, "version": version, "books": bookList(), "brains": st.Brains, "talk": st.Talk, "send": st.Send, "words": st.Words, "fixed": fixedWords(), "profile": st.Profile,
 			"life": string(life), "life_in": st.LifeIn, "sections": st.Sections, "world": st.World, "cards": st.Cards, "pics": st.Pics, "wishes": st.Wishes, "mine": st.Mine, "prompts": st.Prompts, "tail": st.Tail, "eye": eyeView(), "auto": st.Auto, "disk": diskView(), "job": st.Job, "kaggle": M{"user": st.Kaggle.User, "on": st.Kaggle.Key != ""},
-			"phone": phoneView(), "exam": st.Exam, "tools": toolsView(), "options": options, "paint": paintView(), "months": monthsView(), "root": root}, nil
+			"phone": phoneView(), "exam": st.Exam, "tools": toolsView(), "options": options, "paint": paintView(), "months": monthsView(), "root": root, "swaps": st.Swaps, "swap_back": st.SwapBack != "", "design": designView()}, nil
 	}
 	acts["profile"] = func(q M, r *http.Request) (any, error) {
 		mu.Lock()

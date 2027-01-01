@@ -354,19 +354,19 @@ func servePhone() {
 			return
 		}
 		var x struct {
-			App     string                         `json:"app"`
-			Brain   int                            `json:"brain"`
-			Got     int64                          `json:"got"`
-			Held    []any                          `json:"held"`
-			Left    int                            `json:"left"`
-			Refused string                         `json:"refused"`
-			Wishes  []struct{ ID, Text string }    `json:"wishes"`
-			Seen    []struct{ File, About string } `json:"seen"`
-			Took    []string                       `json:"took"`
-			Given   []string                       `json:"given"`
-			Months  map[string]string              `json:"months"`
-			Back    []string                       `json:"back"`
-			His     M                              `json:"his"`
+			App     string                                    `json:"app"`
+			Brain   int                                       `json:"brain"`
+			Got     int64                                     `json:"got"`
+			Held    []any                                     `json:"held"`
+			Left    int                                       `json:"left"`
+			Refused string                                    `json:"refused"`
+			Wishes  []struct{ ID, Text, By, Said, At string } `json:"wishes"`
+			Seen    []struct{ File, About string }            `json:"seen"`
+			Took    []string                                  `json:"took"`
+			Given   []string                                  `json:"given"`
+			Months  map[string]string                         `json:"months"`
+			Back    []string                                  `json:"back"`
+			His     M                                         `json:"his"`
 		}
 		json.Unmarshal(t, &x)
 		mu.Lock()
@@ -383,7 +383,8 @@ func servePhone() {
 		p.Got = x.Got
 		list := []Wish{}
 		for _, y := range x.Wishes {
-			list = append(list, Wish{ID: y.ID, Text: y.Text})
+			at, _ := strconv.ParseInt(y.At, 10, 64)
+			list = append(list, Wish{ID: y.ID, Text: y.Text, By: y.By, Said: y.Said, At: at})
 		}
 		for _, y := range x.Seen { // her eyes on the phone, for pictures that went without a word
 			id := strings.TrimSuffix(y.File[strings.Index(y.File, "-")+1:], ".jpg")

@@ -56,11 +56,8 @@ func nerveFirst() {
 	}
 	n := &Nerve{Day: []Hour{}, Sites: []Site{}}
 	p := st.Profile
-	n.Hers.Birth, n.Hers.City = p["birth"], p["city"]
-	if n.Hers.Birth == "" {
-		n.Hers.Birth = p["birthday"]
-	}
-	for _, k := range [][2]string{{"from", "أصلها "}, {"work", "بتشتغل "}, {"study", "درست "}, {"likes", "بتحب "}, {"status", ""}} {
+	n.Hers.Birth = p["birthday"]
+	for _, k := range [][2]string{{"city", "ساكنة "}, {"from", ""}, {"family", "أهلها: "}, {"work", "بتشتغل ب"}, {"study", "درست "}, {"likes", "بتحب "}, {"food", "أكلتها المفضلة "}, {"music", "بتسمع "}} {
 		if v := strings.TrimSpace(p[k[0]]); v != "" {
 			n.Hers.Lines = append(n.Hers.Lines, k[1]+v)
 		}
@@ -265,5 +262,3 @@ func init() {
 		return M{"url": u, "titles": t}, nil
 	}
 }
-
-

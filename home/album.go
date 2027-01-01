@@ -12,13 +12,21 @@ import (
 
 // What she wrote in the chat that she sends, and had no picture for.
 type Wish struct {
-	ID    string `json:"id"`
-	Text  string `json:"text"`
-	At    int64  `json:"at"`
-	State string `json:"state"` // new, painting, look (he looks first), ready, sent, no
-	Pic   string `json:"pic"`
-	Card  *Card  `json:"card"`
-	Why   string `json:"why"`
+	ID      string `json:"id"`
+	Text    string `json:"text"`
+	At      int64  `json:"at"`
+	State   string `json:"state"` // new, painting, look (he looks first), ready, sent, no
+	Pic     string `json:"pic"`
+	Card    *Card  `json:"card"`
+	Why     string `json:"why"`
+	By      string `json:"by,omitempty"`      // she, he, or he asked her in the chat
+	Said    string `json:"said,omitempty"`    // her line beside it
+	Promise bool   `json:"promise,omitempty"` // she told him it is coming
+	Later   bool   `json:"later,omitempty"`
+	Was     string `json:"was,omitempty"`
+	Gone    bool   `json:"gone,omitempty"` // the phone was told it does not exist
+	About   string `json:"about,omitempty"`
+	Folder  string `json:"folder,omitempty"`
 }
 
 func wish(id string) *Wish {
@@ -125,12 +133,18 @@ func wishesFrom(list []Wish, took, given []string) M {
 		if len(x.ID) < 8 || wish(x.ID) != nil {
 			continue
 		}
-		w := &Wish{ID: x.ID, Text: strings.TrimSpace(x.Text), At: time.Now().Unix(), State: "new"}
+		w := &Wish{ID: x.ID, Text: strings.TrimSpace(x.Text), At: time.Now().Unix(), State: "new", By: x.By, Said: x.Said}
+		if x.At > 0 {
+			w.At = x.At
+		}
+		w.Promise = says(x.Said, "ببعتلك", "ببعتها", "ببعثلك", "رح ابعتلك", "بوعدك", "وعد", "بصورلك", "رح اصور*", "بعدين ببعت*") > 0
 		if w.Text == "" {
 			w.Text = "صورة عادية"
 		}
 		st.Wishes = append(st.Wishes, w)
-		paintWish(w)
+		if st.Auto { // only when he let the painter work by itself
+			paintWish(w)
+		}
 	}
 	for _, id := range took {
 		if w := wish(id); w != nil {
@@ -151,11 +165,12 @@ func wishesFrom(list []Wish, took, given []string) M {
 		if w == nil {
 			continue
 		}
-		if w.State == "new" && painterReady() && (w.Why == "" || strings.HasPrefix(w.Why, "بتستنى")) {
+		if st.Auto && w.State == "new" && !w.Later && painterReady() && (w.Why == "" || strings.HasPrefix(w.Why, "بتستنى")) {
 			paintWish(w)
 		}
 		if w.State == "no" {
 			gone = append(gone, w.ID)
+			w.Gone = true
 		}
 		if p := pic(w.Pic); w.State == "ready" && p != nil {
 			if b := jpegOf(path("الصور", p.File), 1280); b != nil {

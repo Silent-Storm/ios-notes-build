@@ -673,7 +673,7 @@ final class ChatModel: ObservableObject {
                 busy = nil
             }
             guard !Task.isCancelled else { return }
-            if !child, photos, let p = does("photo") { sendPicture(p["what"] as? String ?? "", at: at + 2) }
+            if !child, photos, let p = does("photo") { sendPicture(p["what"] as? String ?? "", at: at + 2, by: w.plain.contains("صور") ? "asked" : "she", said: w.parts.joined(separator: " ")) }
             if let st = does("status"), !child, statusesOn, let what = st["what"] as? String, !what.isEmpty { _ = try? mind.call("status_put", ["text": what]); loadStatuses() }
             if let f = does("face"), !child, let p = try? mind.call("pic_pick", ["text": f["what"] as? String ?? ""]), let file = p["file"] as? String { // she feels like another picture of herself
                 try? FileManager.default.removeItem(at: Home.facePicture); try? FileManager.default.copyItem(at: Media.url(file), to: Home.facePicture); HerFace.fresh(); countAlbum(); objectWillChange.send()
@@ -700,11 +700,11 @@ final class ChatModel: ObservableObject {
 
 
     /// She wrote that she sends a picture: one she has that fits, else her wish goes to the painter at home and the picture comes when it is done.
-    private func sendPicture(_ what: String, at: Int) {
+    private func sendPicture(_ what: String, at: Int, by: String = "she", said: String = "") {
         guard photos, let p = try? mind.call("pic_pick", ["text": what]), !child else { return }
         if p["none"] as? Bool == false, let file = p["file"] as? String, FileManager.default.fileExists(atPath: Media.url(file).path) { give(file, p["about"] as? String ?? "", at: at); countAlbum(); return }
-        guard Home.shared.paired else { hint = Hint(text: "الصورة هاي مش عندها، وبدها الكمبيوتر عشان تنرسم.", fix: .files); return }
-        Home.shared.wish(what); hint = Hint(text: "الصورة بتوصل بعدين.")
+        guard Home.shared.paired else { return }
+        Home.shared.wish(what, by: by, said: said)
     }
     private func give(_ file: String, _ about: String, at: Int) {
         let one: JSON = ["text": "", "at": at, "media": "photo", "file": file, "extra": ["about": about]]

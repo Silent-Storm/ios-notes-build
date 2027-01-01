@@ -365,6 +365,10 @@ func init() {
 			mu.Unlock()
 			return nil, say("ما في ولا كتاب جاهز. افتح كتابك واكبس «أصدر الكتاب».")
 		}
+		if l := outside(t); len(l) > 0 && !yes(q, "sure") {
+			mu.Unlock()
+			return M{"look": l}, nil
+		}
 		num := nextBrain()
 		nb := notebook(num, t)
 		writeSafe(dataFile(num), []byte(t))

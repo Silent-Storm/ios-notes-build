@@ -19,6 +19,8 @@ def pages(text, me):
 def page(lines, me):
     t, spans = "", []; lines = [x for l in lines for x in l.split("\n")]
     for i, l in enumerate(lines):
+        if l.startswith("#> "): # سطر وقت بتكتبه هي
+            a = len(t) + 1; t += "# " + l[3:].replace("{اسمه}", "") + "\n"; spans.append((a, len(t), len(t) - 1)); continue
         if l.startswith(me + ":"):
             a = len(t) + len(me) + 1; t += l + "\n"
             nxt = lines[i + 1] if i + 1 < len(lines) else ""   # أين تتوقف: بداية السطر التالي من كلامها أيضًا
@@ -37,8 +39,8 @@ PARTS = {"الفجر": (5, 6), "الصبح": (7, 10), "الظهر": (11, 14), "�
 def smooth(t): return re.sub("[أإآ]", "ا", t).replace("ة", "ه").replace("ى", "ي").replace("ثلاثاء", "ثلاثا").replace("اربعاء", "اربعا").replace("الاثنين", "الاثنين").replace("اتنين", "اثنين")
 def dress(lines, me, r):
     """محادثة وحدة مع أعصاب مخترعة. اللي بيعاكس كلام المحادثة نفسها ما بينكتب."""
-    name = r.choice(NAMES); lines = [l.replace("{اسمه}", name) for l in lines]; body = smooth(" ".join(lines)); head = smooth(lines[0]) if lines[0].startswith("#") else ""; has = lambda *w: any(x in body for x in w)
-    if r.random() < 0.12: return lines
+    name = r.choice(NAMES); called = any("{اسمه}" in l for l in lines); lines = [l.replace("{اسمه}", name) for l in lines]; body = smooth(" ".join(lines)); head = smooth(lines[0]) if lines[0].startswith("#") else ""; has = lambda *w: any(x in body for x in w)
+    if r.random() < 0.12 and not called: return lines
     she = [f"اسمها {me}"]; he = [f"اسمه {name}"]; t1, t2 = (r.choice(TOWNS).replace("_", " ") for _ in "12")
     if not has("عمري", "عمرك", " سنه"): she.append(f"عمرها {r.randint(22, 29)} سنة"); he.append(f"عمره {r.randint(24, 45)} سنة") if r.random() < .6 else None
     if not has("ساكن", "بيتنا ب", "ساكنه"): she.append("ساكنة ب" + t1); he.append("ساكن ب" + t2)
@@ -63,6 +65,34 @@ def dress(lines, me, r):
     if not his: return first + who + now + rest
     k = r.choice(his)
     return first + rest[:k] + who + now + rest[k:] if k > 6 else first + who + rest[:k] + now + rest[k:]
+
+# التوقع: لما هو ساكت، هي بتقرر لحالها إيمتى تكتب وشو. الوقت بيجي من عناوين كتبه هو («بعد ساعتين هو ما رد»)، وهون بيصير سطر بتكتبه هي.
+SPAN = r"(?:نص ساعة|ربع ساعة|ثلث ساعة|ساعتين(?: ونص)?|ساعة(?: ونص| وربع)?|يومين|يوم|شوي|دقيقتين|[^\s]+ (?:دقايق|دقيقة|ساعات|أيام))"
+def moment(head):
+    t = re.sub(r"\[.*?\]", "", head.lstrip("# ")).strip(); m = re.search(r"بعد " + SPAN, t)
+    if m: return m.group(0)
+    m = re.search(r"(?:صارله|من|إله|اله) (" + SPAN + ")", t)
+    if m and re.search("ساكت|ما رد|غايب|ما كتب|مختفي|ما حكى", t): return "بعد " + m.group(1)
+    return next((p for p in ("نص الليل", "آخر الليل", "الفجر", "الصبح", "الظهر", "العصر", "المغرب", "المسا", "الليل") if t.startswith(p)), None)
+def opens(lines, me):
+    """محادثة هي اللي بلّشتها: وقتها، وسطورها لحد ما هو يرد."""
+    if not lines[0].startswith("#") or "بتتذكر" in lines[0]: return None
+    t = moment(lines[0]); own = []
+    for l in lines[1:]:
+        if l.startswith(me + ":"): own.append(l)
+        elif l.startswith("هو:"): break
+    return (t, own) if t and own and not any(l.startswith("هو:") for l in lines[1:2]) else None
+def expects(talks, me, r):
+    first = [x for x in (opens(list(p[3]), me) for p in talks) if x]; base = [p for p in talks if len(p[3]) < 24 and p[3][-1].startswith(me + ":")]
+    if len(first) < 3 or not base: return []
+    out = []
+    for t, own in first:
+        ls = dress(list(r.choice(base)[3]), me, r); ls.append("#> " + t + "."); ls += own
+        if r.random() < .5:
+            t2, own2 = r.choice(first)
+            if own2 != own: ls.append("#> " + (t2 if t2.startswith("بعد") else "بعد يوم") + "."); ls += own2
+        out.append(page(ls + ["هو: طيب"], me))
+    return [(*p, None) for p in out]
 
 def encode(tok, p, limit):
     """أرقام الصفحة، أي منها كلامها، ووزن كل رقم: لحظة السكوت أثقل، حتى تتعلم متى يأتي دوره."""
@@ -90,7 +120,7 @@ def main():
     n = 0 if len(talks) < 12 else max(2, round(len(talks) * 0.08)); held, talks = talks[:n], talks[n:]
     long_ = sum(len(tok(p[0])["input_ids"]) > limit for p in talks)
     fate = random.Random(5); worn = lambda p: p if p[2] else page(dress(list(p[3]), me, fate), me)
-    draw = lambda: [encode(tok, worn(p), limit) for p in talks + life]
+    draw = lambda: [encode(tok, worn(p), limit) for p in talks + life] + [encode(tok, p, limit) for p in expects(talks, me, fate)]
     train = draw(); test = [encode(tok, worn(p), limit) for p in held]
     print(f"محادثات للتدريب {len(talks)}، للامتحان {len(held)}، صفحات عن حياتها {len(life)}، أطول من اللازم {long_}", flush=True)
     cuda = torch.cuda.is_available(); dev = "cuda:0" if cuda else "cpu"

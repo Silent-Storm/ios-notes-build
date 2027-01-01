@@ -505,8 +505,8 @@ func init() {
 				v.State = "new"
 			}
 		}
-		if packed == nil && st.Release > 0 {
-			packed, _ = pack()
+		if packed == nil && packing == nil && st.Release > 0 {
+			prepare()
 		}
 		offerMonths()
 		return monthsView(), nil
@@ -636,8 +636,8 @@ func init() {
 		}
 		v := st.Months.List[name]
 		v.State, v.Sha = "sent", monthItem(name, m).Sha
-		if packed == nil && st.Release > 0 {
-			packed, _ = pack()
+		if packed == nil && packing == nil && st.Release > 0 {
+			prepare()
 		}
 		offerMonths()
 		save()

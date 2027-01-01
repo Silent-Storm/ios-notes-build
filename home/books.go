@@ -24,6 +24,7 @@ type Book struct {
 	Talks int    `json:"talks"`
 	Lines int    `json:"lines"`
 	Kinds M      `json:"kinds"`
+	Made  string `json:"made,omitempty"` // by the maker: how long it was when it came
 }
 
 func (b *Book) file() string {
@@ -166,6 +167,11 @@ func remarks(text string) []M {
 func trainingFile() (string, M) {
 	var o strings.Builder
 	talks, lines, n := 0, 0, 0
+	named, stars := 0, 0
+	rx := []*regexp.Regexp{}
+	for _, x := range hisNames() {
+		rx = append(rx, wordRx(x))
+	}
 	kind := map[string]int{}
 	seen := map[string]bool{}
 	for _, b := range bookList() {
@@ -206,21 +212,20 @@ func trainingFile() (string, M) {
 			seen[p.String()] = true
 			talks++
 			lines += she
-			o.WriteString(p.String() + "\n")
-		}
-	}
-	life := 0
-	if st.LifeIn {
-		b, _ := os.ReadFile(path("مين هي.txt"))
-		for _, para := range regexp.MustCompile(`\n\s*\n|\n# `).Split(strings.ReplaceAll(string(b), "\r", ""), -1) {
-			para = strings.TrimSpace(strings.TrimLeft(para, "# "))
-			if len([]rune(para)) > 20 {
-				o.WriteString("## " + who.Name + "\n" + para + "\n\n")
-				life++
+			t := p.String() // his name stays at home: only in this copy, a place stands for it
+			for _, x := range rx {
+				var k int
+				t, k = swapLine(t, x, nameHere)
+				named += k
+			}
+			o.WriteString(t + "\n")
+			if st.Stars[talkKey(c)] > 0 { // marked: it comes once more, and the training dresses it differently
+				o.WriteString(t + "\n")
+				stars++
 			}
 		}
 	}
-	return o.String(), M{"books": n, "talks": talks, "lines": lines, "life": life, "kinds": kind}
+	return o.String(), M{"books": n, "talks": talks, "lines": lines, "kinds": kind, "names": named, "stars": stars}
 }
 
 func docx(b []byte) (string, error) {

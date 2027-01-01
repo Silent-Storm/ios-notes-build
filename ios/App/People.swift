@@ -113,7 +113,7 @@ struct MeView: View {
             Section {
                 TextEditor(text: $about).frame(minHeight: 130)
                 if HerNerve.previous != nil { Button("رجّع اللي قبل") { if let b = HerNerve.previous { chat.take(nerve: b); Home.shared.mine(b["his"] as? JSON ?? [:]); about = chat.aboutMe } }.font(.footnote) }
-            } header: { Text("معلوماتي") } footer: { Text("كل معلومة بسطر، عنك إنت: «بيشتغل مخزنجي»، «بيحب القهوة». بتعرفهم على طول، وما بينمسحوا مع المحادثة ولا مع أي زر مسح.") }
+            } header: { Text("معلوماتي") } footer: { Text("كل معلومة بسطر، عنك إنت: «بيشتغل نجار»، «بيحب القهوة». بتعرفهم على طول، وما بينمسحوا مع المحادثة ولا مع أي زر مسح.") }
             Section {
                 ForEach(fields, id: \.key) { f in
                     HStack(spacing: 12) {

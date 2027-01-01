@@ -233,9 +233,9 @@ final class Home: ObservableObject {
         }
     }
     private var waitingFor: Task<Void, Never>?
-    func wish(_ text: String) {
+    func wish(_ text: String, by: String = "she", said: String = "") {
         if !text.isEmpty, wishes.contains(where: { $0["text"] == text }) { wait(); return }
-        wishes = Array((wishes + [["id": UUID().uuidString.lowercased(), "text": text, "at": "\(Int(Date().timeIntervalSince1970))"]]).suffix(12)); wait()
+        wishes = Array((wishes + [["id": UUID().uuidString.lowercased(), "text": text, "at": "\(Int(Date().timeIntervalSince1970))", "by": by, "said": String(said.prefix(200))]]).suffix(12)); wait()
     }
     func forgetWishes() { wishes = []; months = [:]; have = have.filter { !$0.key.hasPrefix("month-") }; waitingFor?.cancel(); waitingFor = nil }
     /// While the app is open and something is still wished for, the computer is asked quietly now and then.

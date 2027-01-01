@@ -28,6 +28,10 @@ type Thing struct {
 	Name    string `json:"name"`
 	File    string `json:"file"`
 	Main    bool   `json:"main"` // of the first section: her face
+	Shelf   string `json:"shelf,omitempty"`
+	Story   string `json:"story,omitempty"` // a gift from him, bought at the sea
+	Fav     bool   `json:"fav,omitempty"`
+	Used    int64  `json:"used,omitempty"`
 }
 type Card struct {
 	ID    string `json:"id"`
@@ -458,6 +462,18 @@ func upload(kind string, r *http.Request) (any, error) {
 			if a := asked(r.URL.Query().Get("ask")); a != nil { // painted elsewhere with a prompt from here
 				p.About, p.By, p.Ask = a.About, "scene", a.ID
 			}
+			if w := wish(r.URL.Query().Get("order")); w != nil { // the picture of an order, back from where he made it: her words for it stand under it, and it goes to her
+				p.About, p.By, p.Wish = w.About, "scene", w.ID
+				if p.About == "" {
+					p.About = w.Text
+				}
+				w.Pic, w.State, w.Why, w.Later = p.ID, "ready", "", false
+				if w.By != "he" && !w.Gone { // his own, and one the phone no longer waits for, go with the album
+					p.State = "given"
+				} else {
+					w.State = "sent"
+				}
+			}
 			st.Pics = append(st.Pics, p)
 			save()
 			return p, nil
@@ -465,7 +481,7 @@ func upload(kind string, r *http.Request) (any, error) {
 		if err := writeSafe(path("عالمها", id+".jpg"), o.Bytes()); err != nil {
 			return nil, err
 		}
-		t := &Thing{ID: id, Section: r.URL.Query().Get("section"), Name: title, File: id + ".jpg"}
+		t := &Thing{ID: id, Section: r.URL.Query().Get("section"), Shelf: r.URL.Query().Get("shelf"), Name: title, File: id + ".jpg"}
 		st.World = append(st.World, t)
 		save()
 		return t, nil
