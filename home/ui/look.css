@@ -2,10 +2,10 @@
 *{box-sizing:border-box}html,body{height:100%;margin:0}
 body{display:flex;background:var(--cream);color:var(--ink);font:16px/1.65 "Segoe UI",Tahoma,sans-serif;overflow:hidden}
 h1,h2{font-family:"Sakkal Majalla","Segoe UI",serif;font-weight:700;line-height:1.2;margin:0}
-aside{width:236px;flex:none;background:var(--green);color:#efe8d8;display:flex;flex-direction:column;align-items:center;padding:26px 14px 16px;overflow:auto}
-.arch{width:118px;height:150px;border-radius:60px 60px 10px 10px;overflow:hidden;border:2px solid #d9b7a8;padding:4px}.arch img{width:100%;height:100%;object-fit:cover;border-radius:55px 55px 7px 7px;display:block}
-aside h1{font-size:33px;margin:10px 0 18px}
-nav{width:100%;display:grid;gap:3px}nav button{all:unset;box-sizing:border-box;cursor:pointer;padding:9px 16px;border-radius:9px;font-size:16px;color:#e3ddcc}nav button:hover{background:var(--green2)}nav button[aria-current]{background:var(--cream);color:var(--green);font-weight:600}
+aside{width:236px;flex:none;background:var(--green);color:#efe8d8;display:flex;flex-direction:column;align-items:center;padding:16px 14px 12px;overflow:auto}
+.arch{width:96px;height:122px;flex:none;border-radius:60px 60px 10px 10px;overflow:hidden;border:2px solid #d9b7a8;padding:4px}.arch img{width:100%;height:100%;object-fit:cover;border-radius:55px 55px 7px 7px;display:block}
+aside h1{font-size:28px;margin:6px 0 10px}
+nav{width:100%;display:grid;gap:3px}nav button{all:unset;box-sizing:border-box;cursor:pointer;padding:5px 16px;border-radius:9px;font-size:16px;color:#e3ddcc}nav button:hover{background:var(--green2)}nav button[aria-current]{background:var(--cream);color:var(--green);font-weight:600}
 nav button:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,[tabindex="0"]:focus-visible{outline:2px solid var(--rose);outline-offset:2px}
 #quiet{margin:auto 0 0;padding-top:16px;font-size:13px;color:#b9c7bd;text-align:center}
 main{flex:1;overflow:auto;padding:34px 42px 60px;outline:0}main>.in{max-width:980px;margin:auto}

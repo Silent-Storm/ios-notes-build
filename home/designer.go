@@ -127,7 +127,10 @@ func wanted(text string) map[string]string {
 		}
 		for _, w := range strings.Fields(plain(t.Name)) {
 			w = strings.TrimPrefix(w, "ال")
-			if len([]rune(w)) > 2 && says(text, w, "ال"+w, "بال"+w, "ب"+w, "عال"+w) > 0 {
+			if r := []rune(w); len(r) > 4 { // "بلكونتها" is the "بلكونة" of her words
+				w = string(r[:4])
+			}
+			if len([]rune(w)) > 2 && says(text, w+"*", "ب"+w+"*", "عال"+w+"*", "ع"+w+"*") > 0 {
 				o[k] = t.ID
 				break
 			}
@@ -153,7 +156,7 @@ type mood struct {
 }
 
 var moods = []mood{
-	{"☀️ لسا صاحية", map[string]string{"hair": "كعكة فوضوية", "makeup": "بدون", "mood": "نعسانة", "shot": "سيلفي"}, "ماسكة الإشي بإيديها الثنتين", "بيجاما قطن طويلة"},
+	{"☀️ لسا صاحية", map[string]string{"hair": "كعكة فوضوية", "makeup": "بدون", "mood": "نعسانة", "shot": "نص جسم"}, "ماسكة الإشي بإيديها الثنتين", "بيجاما قطن طويلة"},
 	{"🌸 ناعمة", map[string]string{"hair": "مفرود", "makeup": "مكياج مش مكياج", "mood": "ناعمة", "shot": "نص جسم"}, "إيدها على خدها", "كنزة واسعة وجينز"},
 	{"💋 جذابة", map[string]string{"hair": "مموّج", "makeup": "سهرة", "eyes": "مجنّح", "lips": "أحمر", "mood": "جذابة", "shot": "نص جسم"}, "بتطلّع من فوق كتفها", "فستان طويل أنيق"},
 	{"😜 مشاكسة", map[string]string{"hair": "ذيل حصان عالي", "makeup": "يومي خفيف", "mood": "مشاكسة", "shot": "سيلفي"}, "عاملة علامة النصر بإيدها", "هودي واسع"},
@@ -211,8 +214,14 @@ func suggest(text string, turn int) []M {
 		for a, b := range fix {
 			l.Pick[a] = b
 		}
-		if l.Pick["hold"] == "" && strings.Contains(l.Body, "ماسكة الإشي") {
-			l.Body = "بتفرك عيونها"
+		if strings.Contains(l.Body, "الإشي") {
+			h := l.Pick["hold"]
+			if t := thing(h); t != nil {
+				h = t.Name
+			}
+			if l.Body = strings.ReplaceAll(l.Body, "الإشي", h); h == "" {
+				l.Body = "بتفرك عيونها"
+			}
 		}
 		o = append(o, M{"name": l.Name, "pick": l.Pick, "body": l.Body})
 	}
