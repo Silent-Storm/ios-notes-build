@@ -20,7 +20,8 @@ def page(lines, me):
     t, spans = "", []; lines = [x for l in lines for x in l.split("\n")]
     for i, l in enumerate(lines):
         if l.startswith("#> "): # سطر وقت بتكتبه هي
-            a = len(t) + 1; t += "# " + l[3:].replace("{اسمه}", "") + "\n"; spans.append((a, len(t), len(t) - 1)); continue
+            a = len(t) + 1; t += "# " + l[3:].replace("{اسمه}", "") + "\n"; nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            spans.append((a, len(t) + (len(me) + 1 if nxt.startswith(me + ":") else 0), len(t) - 1)); continue # وبعد الوقت بيجي كلامها، مش سكوت
         if l.startswith(me + ":"):
             a = len(t) + len(me) + 1; t += l + "\n"
             nxt = lines[i + 1] if i + 1 < len(lines) else ""   # أين تتوقف: بداية السطر التالي من كلامها أيضًا
@@ -88,7 +89,7 @@ def expects(talks, me, r):
     first = [x for x in (opens(list(p[3]), me) for p in talks) if x]; base = [p for p in talks if len(p[3]) < 24 and p[3][-1].startswith(me + ":")]
     if len(first) < 3 or not base: return []
     out = []
-    for t, own in first:
+    for t, own in first * max(1, min(3, len(talks) // (4 * len(first)))): # إذا قليلة بكتبه، كل وحدة بتتكرر بعد محادثات مختلفة
         ls = dress(list(r.choice(base)[3]), me, r); ls.append("#> " + t + "."); ls += own
         if r.random() < .5:
             t2, own2 = r.choice(first)

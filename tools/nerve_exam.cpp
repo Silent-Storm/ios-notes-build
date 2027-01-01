@@ -30,11 +30,12 @@ int main(int, char ** v) {
         }
         printf("RESULT %s page, nerves %s: %d of %zu, said again %d\n", longp ? "long" : "short", on ? "on" : "off", ok, asks.size(), rep);
     }
-    for (int k = 0; k < 6; ++k) { // he is silent now: what would she write, and when?
+    int wrote = 0, again = 0; for (int k = 0; k < 12; ++k) { // he is silent now: what would she write, and when?
         T = 1802797200 + k * 9000; std::remove("x.db"); auto * m = room_mind_open("x.db"); call(m, {{"do", "base"}, {"id", "x"}, {"name", "نور"}, {"character", {{"format", "character-update"}, {"version", 1}, {"title", "x"}}}});
         call(m, {{"do", "heard"}, {"text", k % 2 ? "طالع عالشغل" : "تعبان شوي اليوم"}}); call(m, {{"do", "page"}}); T += 20; call(m, {{"do", "said"}, {"parts", json::array({{{"text", k % 2 ? "دير بالك على حالك" : "ارتاح واحكيلي بعدين"}, {"at", T}}})}}); T += 5;
         auto p = call(m, {{"do", "expect"}}); string s, stops; for (auto & x : p["stops"]) stops += x.get<string>() + "\x1f"; room_stats st{}; room_page(e, p["text"].get<string>().c_str(), false, stops.c_str(), 0.7f, 200, [](const char * t, void * u) { *(string *) u += t; }, &s, &st); auto d = call(m, {{"do", "expect_done"}, {"text", s}});
-        printf("EXPECT raw: #%s\n", s.c_str()); for (auto & x : d["parts"]) printf("  +%lld min: %s\n", (x["at"].get<long long>() - T) / 60, x["text"].get<string>().c_str()); room_mind_close(m);
+        printf("EXPECT raw: #%s\n", s.c_str()); if (const string more = d["more"]; more.size()) { ++again; string q = p["text"].get<string>(), w; q.pop_back(); room_page(e, (q + more).c_str(), false, stops.c_str(), 0.7f, 200, [](const char * t, void * u) { *(string *) u += t; }, &w, &st); d = call(m, {{"do", "expect_done"}, {"text", more.substr(1) + w}}); printf("  then:%s\n", w.c_str()); } wrote += !d["parts"].empty(); for (auto & x : d["parts"]) printf("  +%lld min: %s\n", (x["at"].get<long long>() - T) / 60, x["text"].get<string>().c_str()); room_mind_close(m);
     }
+    printf("EXPECT %d of 12 gave a message, %d needed her line opened\n", wrote, again);
     room_close(e);
 }

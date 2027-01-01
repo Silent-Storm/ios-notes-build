@@ -905,7 +905,12 @@ final class ChatModel: ObservableObject {
     private func expect(with brain: Engine) async {
         guard initiative != "off", let page = try? mind.call("expect"), page["none"] as? Bool == false, let text = page["text"] as? String else { return }
         let r = await brain.page(text, special: false, stops: page["stops"] as? [String] ?? [], heat: 0.7, limit: Int32(page["limit"] as? Int ?? 420))
-        guard !Task.isCancelled, r.stats.status == ROOM_OK || r.stats.status == ROOM_TRUNCATED, let done = try? mind.call("expect_done", ["text": r.text]) else { return }
+        guard !Task.isCancelled, r.stats.status == ROOM_OK || r.stats.status == ROOM_TRUNCATED, var done = try? mind.call("expect_done", ["text": r.text]) else { return }
+        if let more = done["more"] as? String, !more.isEmpty { // she named a time and stopped: her line is opened for her, as in every reply
+            let w = await brain.page(text.dropLast() + more, special: false, stops: page["stops"] as? [String] ?? [], heat: 0.7, limit: 200)
+            guard !Task.isCancelled, w.stats.status == ROOM_OK || w.stats.status == ROOM_TRUNCATED, let d = try? mind.call("expect_done", ["text": more.dropFirst() + w.text]) else { return }
+            done = d
+        }
         Notices.shared.cancel(ids(done["dropped"]))
         for part in done["parts"] as? [JSON] ?? [] {
             guard let at = part["at"] as? Int else { continue }

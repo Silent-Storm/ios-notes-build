@@ -97,7 +97,7 @@
         while (std::getline(in, line)) { line = trim(line); if (line.empty()) continue;
             if (line[0] == '#') { flush(); const long long t = moment_of(line.substr(1), at); open = t > now + 20 && t < now + 21 * 86400; if (open) at = t; else ++lost; continue; }
             if (line.rfind("هو:", 0) == 0) break; if (open) words_ += line + "\n"; }
-        flush(); while (put.size() > 30) put.erase(put.size() - 1); return {{"parts", put}, {"lost", lost}};
+        const bool more = open && words_.empty() && put.empty(); flush(); while (put.size() > 30) put.erase(put.size() - 1); return {{"parts", put}, {"lost", lost}, {"more", more ? "#" + out.substr(0, out.find_last_not_of(" \n\r") + 1) + "\n" + her_name + ":" : ""}};
     }
     // Everything she had waiting. A new word from him, or a new thought of hers, puts it aside.
     json let_go() { auto old = run("SELECT id FROM message WHERE (at>? OR kind='later') AND mine=0", {now}); run("DELETE FROM message WHERE (at>? OR kind='later') AND mine=0", {now}); return old; }
