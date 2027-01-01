@@ -55,6 +55,10 @@ room_status   room_drafts(room_engine * e, const char * text, const float * heat
                             room_draft_cb cb, void * user, room_stats * stats);
 room_status   room_warm(room_engine * e); // reads the conversation in advance, so the next answer starts at once
 void           room_cancel(room_engine * e); // safe from any thread
+// How much room the next work leaves for the screen, which is drawn by the same chip: 0 he waits for her answer, 1 read in advance
+// while he types, 2 on the side: small steps, and a stop as long as his finger or his words are there. Safe from any thread.
+void           room_pace(room_engine * e, int32_t pace);
+void           room_touched(room_engine * e); // he is at the screen just now; side work waits where it is. Safe from any thread
 void           room_enough(room_engine * e); // ends the current answer here and keeps the conversation; safe from any thread
 void           room_set_heat(room_engine * e, float temperature); // how freely the next answers pick their words
 void           room_reset(room_engine * e);  // forget the conversation

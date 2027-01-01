@@ -31,7 +31,7 @@ struct RootView: View {
         }
         .overlay { if lock.closed || (scene != .active && Lock.wanted && call.state == .none) { LockView() } }
         .overlay { if Demo.page == "lock" { LockView() } else if Demo.page == "call" { CallView() } }
-        .task { await lock.open(); TouchWatch.start(); Home.shared.look(); Notices.shared.monthly() }
+        .task { await lock.open(); TouchWatch.start(); Freeze.shared.start(); Home.shared.look(); Notices.shared.monthly() }
         .task { // left open and untouched
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15)); TouchWatch.start()
@@ -492,6 +492,22 @@ struct MomentsView: View {
     }
 }
 
+/// A long press that never stands in the way of scrolling.
+struct Held: ViewModifier {
+    let act: () -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) { content.gesture(LongHold(act: act)) } else { content.onLongPressGesture(minimumDuration: 0.3, perform: act) }
+    }
+}
+@available(iOS 18.0, *)
+struct LongHold: UIGestureRecognizerRepresentable {
+    let act: () -> Void
+    final class Beside: NSObject, UIGestureRecognizerDelegate { func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith o: UIGestureRecognizer) -> Bool { true } }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Beside { Beside() }
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer { let g = UILongPressGestureRecognizer(); g.minimumPressDuration = 0.3; g.cancelsTouchesInView = false; g.delegate = context.coordinator; return g }
+    func handleUIGestureRecognizerAction(_ g: UILongPressGestureRecognizer, context: Context) { if g.state == .began { act() } }
+}
+
 struct Bubble: View {
     @EnvironmentObject private var lock: Lock
     @EnvironmentObject private var chat: ChatModel
@@ -559,13 +575,13 @@ struct Bubble: View {
         .background(message.mine ? Look.mine : Look.hers, in: RoundedRectangle(cornerRadius: 18))
         .shadow(color: .black.opacity(message.mine ? 0 : 0.06), radius: 1, y: 0.5)
         .overlay(alignment: message.mine ? .bottomTrailing : .bottomLeading) {
-            if let r = message.reaction { Text(r).font(.system(size: 21)).padding(5).background(.background, in: Circle()).shadow(color: .black.opacity(0.12), radius: 1).offset(y: 24).transition(.scale) }
+            if let r = message.reaction { Text(r).font(.footnote).padding(4).background(.background, in: Circle()).offset(y: 14).transition(.scale) }
         }
-        .padding(.bottom, message.reaction == nil ? 0 : 25)
+        .padding(.bottom, message.reaction == nil ? 0 : 14)
         .alert("أي إيموجي", isPresented: $signing) { TextField("😊", text: $anySign); Button("حطه") { if let c = anySign.first(where: { $0.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F } }) { chat.react(message, String(c)) }; anySign = "" }; Button("إلغاء", role: .cancel) { anySign = "" } }
         .accessibilityHint(message.reaction.map { "عليها \($0)" } ?? "")
         .onTapGesture(count: 2) { if !message.mine { chat.react(message, "❤️") } }
-        .onLongPressGesture(minimumDuration: 0.28) { UIImpactFeedbackGenerator(style: .medium).impactOccurred(); acting = true }
+        .modifier(Held { UIImpactFeedbackGenerator(style: .medium).impactOccurred(); acting = true })
         .sheet(isPresented: $acting) { acts }
         .offset(x: pull)
         .overlay(alignment: .leading) {
@@ -621,7 +637,7 @@ struct Bubble: View {
             .background(Look.page.opacity(0.6)).clipShape(RoundedRectangle(cornerRadius: 13)).padding(.horizontal, -6).padding(.top, -2)
             if !message.text.isEmpty { Text(message.text) }
         default:
-            Text(message.text).font(.system(size: Self.onlySigns(message.text) ? size * 2.4 : size)).textSelection(.disabled)
+            Text(message.text).font(.system(size: Self.onlySigns(message.text) ? size * 1.9 : size)).textSelection(.disabled)
         }
     }
 
@@ -635,9 +651,9 @@ struct Bubble: View {
             if !message.mine {
                 HStack(spacing: 4) {
                     ForEach(["❤️", "😂", "😍", "😮", "😢", "👍"], id: \.self) { e in
-                        Button { chat.react(message, e); acting = false } label: { Text(e).font(.system(size: 36)).frame(maxWidth: .infinity, minHeight: 54).background(message.reaction == e ? Color.accentColor.opacity(0.2) : .clear, in: Circle()) }.accessibilityLabel("تفاعل \(e)")
+                        Button { chat.react(message, e); acting = false } label: { Text(e).font(.system(size: 30)).frame(maxWidth: .infinity, minHeight: 48).background(message.reaction == e ? Color.accentColor.opacity(0.2) : .clear, in: Circle()) }.accessibilityLabel("تفاعل \(e)")
                     }
-                    Button { acting = false; Task { _ = await pause(0.4); signing = true } } label: { Image(systemName: "plus").font(.title2).frame(maxWidth: .infinity, minHeight: 54) }.accessibilityLabel("إيموجي ثاني")
+                    Button { acting = false; Task { _ = await pause(0.4); signing = true } } label: { Image(systemName: "plus").font(.title3).frame(maxWidth: .infinity, minHeight: 48) }.accessibilityLabel("إيموجي ثاني")
                 }.padding(.horizontal, 10).background(Look.hers, in: Capsule()).padding(.horizontal, 12)
             }
             Text(message.short).font(.footnote).foregroundStyle(.secondary).lineLimit(2).padding(.horizontal, 20)
@@ -1116,6 +1132,7 @@ struct NumbersView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) { NavigationLink { FreezeView() } label: { Label("سجل التعليق", systemImage: "waveform.path.ecg").font(.footnote.bold()).padding(10) } }
         .navigationTitle("عن التطبيق").navigationBarTitleDisplayMode(.inline)
     }
 }

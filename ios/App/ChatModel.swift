@@ -138,6 +138,7 @@ final class ChatModel: ObservableObject {
     private let mind = Mind.shared
     private var answering: Task<Void, Never>?
     private var settling: Task<Void, Never>?
+    private var resting = false
     private var clock: Task<Void, Never>?
     private var writing = false
     private var forgetting: Task<Void, Never>?
@@ -247,7 +248,7 @@ final class ChatModel: ObservableObject {
     /// Empty only when it was one of the three limits, or nothing at all; then she writes again.
     private func write(_ kind: String, hint: String = "", at: Int? = nil, with brain: Engine? = nil) async -> Words? {
         var ask: JSON = ["raw": own, "kind": kind, "hint": hint]; ask["at"] = at
-        guard let page = try? mind.call("page", ask), page["waiting"] as? Bool == true, let text = page["text"] as? String else { return nil }
+        guard let page = try? await mind.quietly("page", ask), !Task.isCancelled, page["waiting"] as? Bool == true, let text = page["text"] as? String else { return nil }
         var last: Words = ([], [], [], [], page["plain"] as? String ?? "", page["wants"] as? String ?? "", ROOM_OK)
         for turn in 0..<4 {
             let r = await (brain ?? engine).page(text, special: page["special"] as? Bool ?? false, stops: page["stops"] as? [String] ?? [], heat: 0.7 + Float(turn) * 0.1, limit: Int32(page["limit"] as? Int ?? 260))
@@ -395,11 +396,15 @@ final class ChatModel: ObservableObject {
     }
 
     /// He has begun to write: she drops what she was doing on the side and reads the conversation, so his message is all that is new.
+    func touched() { engine.touched() }
     func heIsWriting() {
+        TouchWatch.last = Date(); engine.touched()
         guard phase == .ready, active, answering == nil, warming == nil, !inCall, !testing else { return }
                 if settling != nil { settling?.cancel(); settling = nil; engine.cancel() }
         warming = Task { [weak self] in
-            guard let self, let page = try? self.mind.call("page", ["raw": self.own, "kind": "warm"]), let text = page["text"] as? String else { self?.warming = nil; return }
+            guard let self else { return }
+            guard let page = try? await self.mind.quietly("page", ["raw": self.own, "kind": "warm"]), let text = page["text"] as? String else { if !Task.isCancelled { self.warming = nil }; return }
+            guard !Task.isCancelled else { return }
             await self.engine.warm(text, special: page["special"] as? Bool ?? false)
             guard !Task.isCancelled else { return }
             guard await pause(45) else { return } // once for one message is enough
@@ -538,7 +543,13 @@ final class ChatModel: ObservableObject {
     /// Pictures that came without a word under them: she looks at them when nothing else is going on, and what she saw goes back to the computer, where he may change it.
     private func lookAtNew() async {
         for r in (try? mind.call("album_blank"))?["files"] as? [JSON] ?? [] {
-            guard !Task.isCancelled, phase == .ready, active, !inCall, answering == nil, Cool.level < 2, let f = r["file"] as? String, let image = UIImage(contentsOfFile: Media.url(f).path), let about = await describe(image) else { return }
+            guard !Task.isCancelled, phase == .ready, active, !inCall, answering == nil, Cool.level < 2, await quiet(20) else { return }
+            var tried = UserDefaults.standard.dictionary(forKey: "eyes.tried") as? [String: Int] ?? [:]
+            guard let f = r["file"] as? String, tried[f, default: 0] < 2, PartsStore.files.first(where: { $0.key == "eyes" })?.ready == true, let image = UIImage(contentsOfFile: Media.url(f).path) else { continue }
+            guard let about = await describe(image, pace: 2) else {
+                guard !Task.isCancelled else { return }
+                tried[f, default: 0] += 1; UserDefaults.standard.set(tried, forKey: "eyes.tried"); continue // twice without an answer: not again after every word
+            }
             _ = try? mind.call("album_abouts", ["list": [["file": f, "about": about]]]); Home.shared.saw(f, about)
             guard await pause(4) else { return }
         }
@@ -574,7 +585,7 @@ final class ChatModel: ObservableObject {
         var more: JSON = ["written": side.0]; more["like"] = side.1; more["id"] = id
         return await describe(whole, more)
     }
-    private func describe(_ whole: UIImage, _ more: JSON = [:]) async -> String? {
+    private func describe(_ whole: UIImage, _ more: JSON = [:], pace: Int32 = 0) async -> String? {
         guard let eyes = PartsStore.files.first(where: { $0.key == "eyes" }), eyes.ready else { return nil }
         let picture = await Task.detached { () -> (pixels: [UInt8], width: Int, height: Int)? in
             let k = min(1, 896 / max(whole.size.width, whole.size.height, 1)), size = CGSize(width: (whole.size.width * k).rounded(), height: (whole.size.height * k).rounded())
@@ -584,7 +595,7 @@ final class ChatModel: ObservableObject {
         guard let picture else { return nil }
         for turn in 0..<2 { // she only repeated one of the examples: asked once more with others
             guard !Task.isCancelled, let page = try? mind.call("look", ["turn": turn]), let text = page["text"] as? String else { return nil }
-            let r = await engine.look(eyes: eyes.url.path, picture: picture, page: text, stops: page["stops"] as? [String] ?? [], limit: Int32(page["limit"] as? Int ?? 90))
+            let r = await engine.look(eyes: eyes.url.path, picture: picture, page: text, stops: page["stops"] as? [String] ?? [], limit: Int32(page["limit"] as? Int ?? 90), pace: pace)
             guard !Task.isCancelled, r.status == ROOM_OK || r.status == ROOM_TRUNCATED else { return nil }
             if let d = try? mind.call("look_done", ["turn": turn, "output": r.text].merging(more) { $1 }), let about = d["about"] as? String, !about.isEmpty { return about }
         }
@@ -797,7 +808,7 @@ final class ChatModel: ObservableObject {
 
     /// Reads the conversation while the phone still rings.
     func callWarm() async {
-        guard let page = try? mind.call("page", ["raw": own, "kind": "warm"]), let text = page["text"] as? String else { return }
+        guard let page = try? await mind.quietly("page", ["raw": own, "kind": "warm"]), !Task.isCancelled, let text = page["text"] as? String else { return }
         await engine.warm(text, special: page["special"] as? Bool ?? false)
     }
 
@@ -857,7 +868,7 @@ final class ChatModel: ObservableObject {
         let arrived = ((try? mind.call("due"))?["arrived"] as? [JSON]) ?? []
         let now = Int(Date().timeIntervalSince1970)
         if active, arrived.contains(where: { $0["media"] as? String == "call" && now - ($0["at"] as? Int ?? 0) < 90 }) { CallModel.shared.ring(logged: true) }
-        if active, !arrived.isEmpty, phase == .ready, answering == nil, settling == nil, list("upcoming").isEmpty { settleLater() }
+        if active, !arrived.isEmpty, phase == .ready, answering == nil, settling == nil || resting, list("upcoming").isEmpty { settleLater() }
         if let p = (try? mind.call("presence"))?["text"] as? String, p != presence { presence = p }
         let all = list("messages").compactMap(Message.init).filter { $0.id != leaving?.id }
         let shown = all.filter { $0.media != "callsaid" && (!child || $0.id >= childFrom) }
@@ -887,28 +898,34 @@ final class ChatModel: ObservableObject {
 
     /// As soon as she has said what she had to say, she wonders what comes next. His first letter stops it; his next word starts it over.
     private func settleLater() {
-        settling?.cancel()
-        settling = Task { [weak self] in guard await pause(2) else { return }; await self?.settle() }
+        settling?.cancel(); resting = false
+        settling = Task { [weak self] in guard await self?.quiet(4) == true else { return }; await self?.settle() }
     }
-    private func expectSoon() { if settling == nil, answering == nil { settleLater() } }
+    /// True once he has left the screen and the keys alone for that long.
+    private func quiet(_ seconds: Double) async -> Bool {
+        repeat { guard await pause(min(seconds, max(1, seconds - Date().timeIntervalSince(TouchWatch.last)))) else { return false } } while Date().timeIntervalSince(TouchWatch.last) < seconds
+        return !Task.isCancelled
+    }
+    private func expectSoon() { if settling == nil || resting, answering == nil { settleLater() } }
     private func settle() async {
         guard phase == .ready, active, !testing, !inCall, !child, answering == nil, Cool.side else { settling = nil; return }
         await expect(with: engine)
         guard !Task.isCancelled else { return }
-        await lookAtNew()
-        guard !Task.isCancelled else { return }
         Sky.shared.look()
+        resting = true; let rested = await quiet(150); if !Task.isCancelled { resting = false }
+        if rested { await lookAtNew() } // her eyes are heavy, they open when the talk rests
+        guard !Task.isCancelled else { return }
         settling = nil
     }
 
     /// What she would write, and when: both are hers. Each waits in the chat and as a notice; all of it goes when he speaks.
     private func expect(with brain: Engine) async {
-        guard initiative != "off", let page = try? mind.call("expect"), page["none"] as? Bool == false, let text = page["text"] as? String else { return }
-        let r = await brain.page(text, special: false, stops: page["stops"] as? [String] ?? [], heat: 0.7, limit: Int32(page["limit"] as? Int ?? 420))
+        guard initiative != "off", let page = try? await mind.quietly("expect"), !Task.isCancelled, page["none"] as? Bool == false, let text = page["text"] as? String else { return }
+        let r = await brain.page(text, special: false, stops: page["stops"] as? [String] ?? [], heat: 0.7, limit: Int32(page["limit"] as? Int ?? 420), pace: 2)
         guard !Task.isCancelled, r.stats.status == ROOM_OK || r.stats.status == ROOM_TRUNCATED, var done = try? mind.call("expect_done", ["text": r.text]) else { return }
         Notices.shared.cancel(ids(done["dropped"]))
         if let more = done["more"] as? String, !more.isEmpty { // she named a time and stopped: her line is opened for her, as in every reply
-            let w = await brain.page(text.dropLast() + more, special: false, stops: page["stops"] as? [String] ?? [], heat: 0.7, limit: 200)
+            let w = await brain.page(text.dropLast() + more, special: false, stops: page["stops"] as? [String] ?? [], heat: 0.7, limit: 200, pace: 2)
             guard !Task.isCancelled, w.stats.status == ROOM_OK || w.stats.status == ROOM_TRUNCATED, let d = try? mind.call("expect_done", ["text": more.dropFirst() + w.text]) else { return }
             done = d
         }

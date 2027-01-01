@@ -223,6 +223,10 @@ final class TouchWatch: UIGestureRecognizer, UIGestureRecognizerDelegate {
         guard !on, let w = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
         let t = TouchWatch(target: nil, action: nil); t.cancelsTouchesInView = false; t.delaysTouchesEnded = false; t.delegate = t; w.addGestureRecognizer(t); on = true; last = Date()
     }
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { Self.last = Date(); state = .failed }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { seen() }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { seen() }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { seen(); state = .failed }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { seen(); state = .failed }
+    private func seen() { Self.last = Date(); ChatModel.shared.touched() }
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith o: UIGestureRecognizer) -> Bool { true }
 }

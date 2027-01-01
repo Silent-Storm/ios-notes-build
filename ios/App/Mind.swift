@@ -46,6 +46,16 @@ final class Mind {
     @discardableResult
     func call(_ command: String, _ arguments: JSON = [:]) throws -> JSON {
         guard let handle else { throw MindError(errorDescription: "ما قدرت أفتح الذاكرة") }
+        return try Self.read(Self.ask(handle, try ready(command, arguments)))
+    }
+    /// The same, away from the screen: for the page, where all the old talk is searched.
+    func quietly(_ command: String, _ arguments: JSON = [:]) async throws -> JSON {
+        guard let handle else { throw MindError(errorDescription: "ما قدرت أفتح الذاكرة") }
+        let text = try ready(command, arguments), at = Int(bitPattern: handle)
+        let answer = await Task.detached(priority: .userInitiated) { OpaquePointer(bitPattern: at).flatMap { Self.ask($0, text) } }.value
+        return try Self.read(answer)
+    }
+    private func ready(_ command: String, _ arguments: JSON) throws -> String {
         var request = arguments
         request["do"] = command
         request["now"] = Int(Date().timeIntervalSince1970)
@@ -53,12 +63,17 @@ final class Mind {
         let hijri = Self.hijri.dateComponents([.month, .day], from: Date())
         request["hijri_month"] = hijri.month
         request["hijri_day"] = hijri.day
-        let data = try JSONSerialization.data(withJSONObject: request)
-        guard let raw = room_mind_call(handle, String(decoding: data, as: UTF8.self)) else {
-            throw MindError(errorDescription: "ما في جواب من الذاكرة")
-        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+    }
+    /// The mind itself lets one caller in at a time.
+    private nonisolated static func ask(_ handle: OpaquePointer, _ request: String) -> Data? {
+        guard let raw = room_mind_call(handle, request) else { return nil }
         defer { room_mind_free(raw) }
-        let answer = try JSONSerialization.jsonObject(with: Data(String(cString: raw).utf8)) as? JSON ?? [:]
+        return Data(String(cString: raw).utf8)
+    }
+    private static func read(_ data: Data?) throws -> JSON {
+        guard let data else { throw MindError(errorDescription: "ما في جواب من الذاكرة") }
+        let answer = try JSONSerialization.jsonObject(with: data) as? JSON ?? [:]
         guard answer["ok"] as? Bool == true else {
             throw MindError(errorDescription: "خطأ بالذاكرة: \(answer["error"] as? String ?? "")")
         }

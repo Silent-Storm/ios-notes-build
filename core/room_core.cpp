@@ -13,6 +13,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -62,6 +63,17 @@ struct room_engine {
     bool                gemma  = false;     // Gemma 4 turns, otherwise ChatML (Qwen)
     std::string         open_turn;          // what comes before each new reply
     std::atomic<bool>   cancel{false}, enough{false};
+    std::atomic<int32_t> pace{0};
+    std::atomic<int64_t> touched{0};        // ms, when he last touched the screen
+    bool                 clean = false;     // stopped between two steps: what was read until there is whole
+    static int64_t clock_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    // Between two steps the screen gets its turn. False when the work was cancelled meanwhile.
+    bool breathe(bool reading) {
+        const int p = opts.n_gpu_layers == 0 ? 0 : pace.load();
+        if (p > 0) { llama_synchronize(ctx); std::this_thread::sleep_for(std::chrono::milliseconds(p == 1 ? 8 : reading ? 24 : 12)); }
+        while (p == 2 && !cancel.load() && clock_ms() - touched.load() < 1500) std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        return !cancel.load();
+    }
     std::mutex          mu;
 
     void tok(std::vector<llama_token> & out, const std::string & s, bool special) const {
@@ -110,9 +122,10 @@ struct room_engine {
     // 0 ok, 1 cancelled, 2 failed
     int feed(const std::vector<llama_token> & t) {
         int32_t & at = seq ? side_pos : pos;
-        const int step = (int) llama_n_batch(ctx);
-        for (size_t i = 0; i < t.size(); i += step) {
-            if (cancel.load()) return 1;
+        clean = false;
+        for (size_t i = 0; i < t.size(); ) {
+            if (!breathe(t.size() > 1)) { clean = true; return 1; }
+            const int p = opts.n_gpu_layers == 0 ? 0 : pace.load(), step = std::min<int>((int) llama_n_batch(ctx), p == 0 ? 256 : p == 1 ? 96 : 48); // one long step is one long wait for the screen
             int n = std::min<int>(step, (int) (t.size() - i));
             llama_batch_ext_clear(batch);
             for (int k = 0; k < n; ++k) {
@@ -125,7 +138,8 @@ struct room_engine {
             int r = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
             if (r == 2) return 1;
             if (r != 0) return 2;
-            at += n;
+            at += n; i += (size_t) n;
+            if (t.size() > 1 && opts.n_gpu_layers != 0) llama_synchronize(ctx); // steps do not pile up on the chip, so a cancel is felt at once
         }
         return 0;
     }
@@ -147,6 +161,9 @@ static llama_sampler * make_chain(room_engine * e, float temperature) {
     llama_sampler_chain_add(c, llama_sampler_init_dist(e->seed++));
     return c;
 }
+
+void room_pace(room_engine * e, int32_t pace) { if (e) e->pace = pace; }
+void room_touched(room_engine * e) { if (e) e->touched = room_engine::clock_ms(); }
 
 void room_set_heat(room_engine * e, float temperature) {
     if (!e) return;
@@ -181,8 +198,9 @@ room_engine * room_open(const char * path, const char * system, room_options o, 
     cp.n_seq_max = 2 + ROOM_MOST_DRAFTS; cp.kv_unified = true;
     if (o.n_gpu_layers == 0) { cp.offload_kqv = false; cp.op_offload = false; }
     cp.n_threads = o.n_threads; cp.n_threads_batch = o.n_threads;
-    cp.abort_callback = [](void * u) { return ((room_engine *) u)->cancel.load(); };
-    cp.abort_callback_data = e;
+    // On the chip the steps are short and a cancel waits for the end of one: without this callback each step goes out in small
+    // pieces that leave the screen its turns. On the ordinary processor a step is slow, there it is broken off inside.
+    if (o.n_gpu_layers == 0) { cp.abort_callback = [](void * u) { return ((room_engine *) u)->cancel.load(); }; cp.abort_callback_data = e; }
     e->ctx = llama_init_from_model(e->model, cp);
     if (!e->ctx) { fail("context_failed"); room_close(e); return nullptr; }
 
@@ -398,6 +416,7 @@ room_status room_page(room_engine * e, const char * text, bool special, const ch
     e->pos = (int32_t) known; e->paged.assign(in.begin(), in.begin() + (long) known);
     st.prompt_tokens = (int) (in.size() - known);
     int r = e->feed(std::vector<llama_token>(in.begin() + (long) known, in.end()));
+    if (r == 1 && e->clean) { e->paged.assign(in.begin(), in.begin() + (long) e->pos); return done(ROOM_CANCELLED); } // what she has read stays read
     if (r != 0) { e->wipe(); return done(r == 1 ? ROOM_CANCELLED : ROOM_ERROR); }
     e->paged = in;
     if (max_tokens < 1) return done(ROOM_OK); // only read in advance
@@ -427,7 +446,7 @@ room_status room_page(room_engine * e, const char * text, bool special, const ch
     if (status != ROOM_ERROR) send(true);
     if (st.reply_tokens > 1) st.tokens_per_second = st.reply_tokens * 1000.0 / std::max(1.0, ms_since(t1));
     llama_sampler_free(chain);
-    if (r != 0) e->wipe();
+    if (r != 0 && !(r == 1 && e->clean)) e->wipe();
     return done(status);
 }
 
@@ -460,7 +479,7 @@ room_status room_look(room_engine * e, const char * eyes_path, const uint8_t * r
     e->side.clear(); e->seq = 1; e->side_pos = 0;
     llama_memory_seq_rm(llama_get_memory(e->ctx), 1, -1, -1);
     llama_pos after = 0;
-    int32_t r = mtmd_helper_eval_chunks(eyes.get(), e->ctx, chunks.get(), 0, 1, (int32_t) llama_n_batch(e->ctx), true, &after);
+    int32_t r = mtmd_helper_eval_chunks(eyes.get(), e->ctx, chunks.get(), 0, 1, e->opts.n_gpu_layers == 0 ? (int32_t) llama_n_batch(e->ctx) : 256, true, &after);
     e->side_pos = after;
     chunks.reset(); picture.reset(); eyes.reset(); // closed before the brain writes
     std::vector<std::string> ends; { std::string s = stops ? stops : "", cur; for (char c : s + "\x1f") if (c == '\x1f') { if (!cur.empty()) ends.push_back(cur); cur.clear(); } else cur += c; }
