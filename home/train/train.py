@@ -57,11 +57,13 @@ def dress(lines, me, r):
     now = [f"هسا {DAYS[day]} {part}، {r.randint(1, 28)} {r.choice(MONTHS)} {r.randint(2026, 2031)}" + ("" if has("الساعه", "ساعه") else f"، الساعة {HOURS[h % 12]}" + r.choice(["", " وربع", " ونص", " وعشرة", ""])), f"مبارح {DAYS[day - 1]} وبكرا {DAYS[(day + 1) % 7]}"] if sure else []
     if now and not has("شتا", "مطر", "شمس", "برد", "شوب", "ثلج", "الجو", "الطقس") and r.random() < .6: now.append(f"الجو عنده ب{t2} {r.choice(['صافي', 'غيوم', 'شتا', 'شمس', 'هوا'])} {r.randint(5, 34)} درجة")
     now = ["# " + ". ".join(now) + "."] if now else []
+    if r.random() < .35: who = [] # مش كل صفحة فيها كل الأعصاب: اللي دايمًا قدامها وما إله علاقة بالحكي بتتعلم تتجاهله
+    if r.random() < .35: now = []
     first = lines[:1] if lines[0].startswith("#") else []; rest = lines[len(first):]; his = [i for i, l in enumerate(rest) if l.startswith("هو:") and (i == 0 or not rest[i - 1].startswith("هو:"))]
     # من كتبه هو: سؤاله وجوابها القصير بينحطوا بسطر «بتعرف» قبل السؤال، فبتتعلم إن الجواب المكتوب بالعصب هو اللي بينحكى
     for i in [i for i in his if i + 1 < len(rest) and rest[i + 1].startswith(me + ":") and re.search("شو|وين|مين|كم|قديش|ايمت|إيمت|كيف|ليش|؟", rest[i])]:
         q, x = rest[i][3:].strip(), re.sub(r"\([^)]*\)", "", rest[i + 1][len(me) + 1:]).strip()
-        if 0 < len(x.split()) <= 6 and r.random() < .6: rest[i] = f"# بتعرف: «{q}» {x.rstrip('.؟!')}.\n" + rest[i]
+        if 0 < len(x.split()) <= 6 and r.random() < .75: rest[i] = f"# بتعرف: «{q}» {x.rstrip('.؟!')}.\n" + rest[i]
     if not his: return first + who + now + rest
     k = r.choice(his)
     return first + rest[:k] + who + now + rest[k:] if k > 6 else first + who + rest[:k] + now + rest[k:]

@@ -559,9 +559,9 @@ struct Bubble: View {
         .background(message.mine ? Look.mine : Look.hers, in: RoundedRectangle(cornerRadius: 18))
         .shadow(color: .black.opacity(message.mine ? 0 : 0.06), radius: 1, y: 0.5)
         .overlay(alignment: message.mine ? .bottomTrailing : .bottomLeading) {
-            if let r = message.reaction { Text(r).font(.system(size: 21)).padding(5).background(.background, in: Circle()).shadow(color: .black.opacity(0.12), radius: 1).offset(y: 16).transition(.scale) }
+            if let r = message.reaction { Text(r).font(.system(size: 21)).padding(5).background(.background, in: Circle()).shadow(color: .black.opacity(0.12), radius: 1).offset(y: 24).transition(.scale) }
         }
-        .padding(.bottom, message.reaction == nil ? 0 : 17)
+        .padding(.bottom, message.reaction == nil ? 0 : 25)
         .alert("أي إيموجي", isPresented: $signing) { TextField("😊", text: $anySign); Button("حطه") { if let c = anySign.first(where: { $0.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F } }) { chat.react(message, String(c)) }; anySign = "" }; Button("إلغاء", role: .cancel) { anySign = "" } }
         .accessibilityHint(message.reaction.map { "عليها \($0)" } ?? "")
         .onTapGesture(count: 2) { if !message.mine { chat.react(message, "❤️") } }
@@ -854,7 +854,7 @@ struct MemoriesView: View {
                                 if let at = p.at { Group { if p.timed { Text(at, format: .dateTime.weekday(.wide).day().month().hour().minute()) } else { Text(at, format: .dateTime.weekday(.wide).day().month()) } }.font(.caption).foregroundStyle(.secondary) }
                             }.swipeActions { Button("حذف", role: .destructive) { chat.dropPlan(p.id); plans = chat.plans() } }
                         }
-                    } header: { Text("مواعيدك") } footer: { Text("لقطتها من حكيك. بتذكّرك فيها مرة، وبعدها بتسألك كيف مشي الحال.") }
+                    } header: { Text("مواعيدك") } footer: { Text("لقطتها من حكيك. هي بتعرف فيها، وإيمتى تحكي عنها قرارها.") }
                 }
                 let kept = recaps.filter { search.isEmpty || $0.text.localizedStandardContains(search) }
                 ForEach(Array(Set(kept.map(\.month))).sorted(by: >), id: \.self) { month in
