@@ -59,6 +59,8 @@ final class Freeze: NSObject {
             while let self { Thread.sleep(forTimeInterval: 0.5); self.beside() }
         }
     }
+    /// Only for the self test, where a system question may lie over the app.
+    func wake() { before = 0; set(Date(), told: false); link?.isPaused = false }
     private func set(_ d: Date, told t: Bool, on o: Bool = true) { Self.lock.lock(); beat = d; told = t; on = o; Self.lock.unlock() }
     private func beside() {
         Self.lock.lock(); let new = on && !told && Date().timeIntervalSince(beat) > 1.5; if new { told = true }; Self.lock.unlock()
