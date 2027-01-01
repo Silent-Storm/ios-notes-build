@@ -31,7 +31,7 @@ struct RootView: View {
         }
         .overlay { if lock.closed || (scene != .active && Lock.wanted && call.state == .none) { LockView() } }
         .overlay { if Demo.page == "lock" { LockView() } else if Demo.page == "call" { CallView() } }
-        .task { await lock.open(); TouchWatch.start(); Freeze.shared.start(); Home.shared.look(); Notices.shared.monthly() }
+        .task { Freeze.shared.start(); await lock.open(); TouchWatch.start(); Home.shared.look(); Notices.shared.monthly() }
         .task { // left open and untouched
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15)); TouchWatch.start()

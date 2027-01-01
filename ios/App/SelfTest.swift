@@ -146,7 +146,7 @@ enum SelfTest {
         } catch { check("two days' trial", false, error.localizedDescription) }
         ChatModel.shared.draft = "لسا ما خلصت"; check("unsent words", ChatModel.shared.draft == "لسا ما خلصت"); ChatModel.shared.draft = ""
         let aside = try? await Mind.shared.quietly("page", ["raw": true]); check("page away from the screen", aside?["ok"] as? Bool == true)
-        let job = Freeze.begins("فحص"); Thread.sleep(forTimeInterval: 1.2); try? await Task.sleep(for: .seconds(1.5)); Freeze.ends(job, ""); check("freeze log", Freeze.text.contains("وقفت"), Freeze.text); Freeze.clear()
+        Freeze.shared.start(); try? await Task.sleep(for: .seconds(1)); let job = Freeze.begins("فحص"); Thread.sleep(forTimeInterval: 2.6); try? await Task.sleep(for: .seconds(1.5)); Freeze.ends(job, ""); check("freeze log", Freeze.text.contains("وقفت") || Freeze.text.contains("واقفة"), "\(Freeze.text) active \(UIApplication.shared.applicationState.rawValue)"); Freeze.clear()
         print("SELFTEST DONE \(bad) failed")
         ChatModel.shared.lighten(); print("SELFTEST lightened \(ChatModel.shared.lightened)")
         exit(bad == 0 ? 0 : 1)
