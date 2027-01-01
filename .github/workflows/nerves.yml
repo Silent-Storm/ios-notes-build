@@ -3,7 +3,7 @@ on: { workflow_dispatch: { inputs: { old: { default: "" }, kinds: { default: "[\
 permissions: { contents: read, actions: read }
 jobs:
   n:
-    strategy: { fail-fast: false, matrix: { kind: ${{ fromJSON(inputs.kinds) }} } }
+    strategy: { fail-fast: false, matrix: { kind: "${{ fromJSON(inputs.kinds) }}" } }
     runs-on: ubuntu-latest
     timeout-minutes: 200
     steps:
