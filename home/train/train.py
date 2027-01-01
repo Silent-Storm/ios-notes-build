@@ -17,7 +17,7 @@ def pages(text, me):
     return out
 
 def page(lines, me):
-    t, spans = "", []
+    t, spans = "", []; lines = [x for l in lines for x in l.split("\n")]
     for i, l in enumerate(lines):
         if l.startswith(me + ":"):
             a = len(t) + len(me) + 1; t += l + "\n"
@@ -56,6 +56,10 @@ def dress(lines, me, r):
     if now and not has("شتا", "مطر", "شمس", "برد", "شوب", "ثلج", "الجو", "الطقس") and r.random() < .6: now.append(f"الجو عنده ب{t2} {r.choice(['صافي', 'غيوم', 'شتا', 'شمس', 'هوا'])} {r.randint(5, 34)} درجة")
     now = ["# " + ". ".join(now) + "."] if now else []
     first = lines[:1] if lines[0].startswith("#") else []; rest = lines[len(first):]; his = [i for i, l in enumerate(rest) if l.startswith("هو:") and (i == 0 or not rest[i - 1].startswith("هو:"))]
+    # من كتبه هو: سؤاله وجوابها القصير بينحطوا بسطر «بتعرف» قبل السؤال، فبتتعلم إن الجواب المكتوب بالعصب هو اللي بينحكى
+    for i in [i for i in his if i + 1 < len(rest) and rest[i + 1].startswith(me + ":") and re.search("شو|وين|مين|كم|قديش|ايمت|إيمت|كيف|ليش|؟", rest[i])]:
+        q, x = rest[i][3:].strip(), re.sub(r"\([^)]*\)", "", rest[i + 1][len(me) + 1:]).strip()
+        if 0 < len(x.split()) <= 6 and r.random() < .6: rest[i] = f"# بتعرف: «{q}» {x.rstrip('.؟!')}.\n" + rest[i]
     if not his: return first + who + now + rest
     k = r.choice(his)
     return first + rest[:k] + who + now + rest[k:] if k > 6 else first + who + rest[:k] + now + rest[k:]

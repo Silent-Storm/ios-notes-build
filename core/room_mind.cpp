@@ -2692,7 +2692,7 @@ struct room_mind {
         if (cmd == "curious_done") return curious_done(q.at("query"), q.value("found", json::object()));
         if (cmd == "page") return raw_page(q);
         if (cmd == "page_done") return raw_done(q);
-        if (cmd == "fresh_page") { run("DELETE FROM setting WHERE key='page_from'"); return json::object(); } // her own brain does not learn its manner from the lines of the one before it; what was said is still found when it fits
+        if (cmd == "fresh_page") { run("DELETE FROM setting WHERE key='page_from'"); if (q.value("brain", false)) set("old_from", run("SELECT coalesce(max(id),0)+1 i FROM message")[0]["i"]); return json::object(); } // her own brain does not learn its manner from the lines of the one before it; what was said is still found when it fits
         if (cmd == "pic_pick") { // the ready picture that fits the words best, else the oldest one
             const auto want = stems(q.value("text", "")); json best = nullptr; double top = -1;
             for (auto & r : run("SELECT id, file, about FROM album WHERE used=0 ORDER BY made, id")) { const double v = overlap(want, stems(r["about"].is_null() ? string("") : r["about"].get<string>())); if (v > top) { top = v; best = r; } }

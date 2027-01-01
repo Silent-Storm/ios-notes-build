@@ -289,7 +289,7 @@ final class ChatModel: ObservableObject {
         await engine.close(); phase = .closed
         if !active, why != nil { UserDefaults.standard.set(tries, forKey: "brain.tries"); return } // he left in the middle: that says nothing about the brain, it is tried again when he is back
         UserDefaults.standard.set(0, forKey: "brain.tries")
-                if let why { store.refuse(why) } else { store.accept(); _ = try? mind.call("fresh_page") } // a new brain begins on a clean page; what was said stays on the screen and is still found when it fits
+                if let why { store.refuse(why) } else { store.accept(); _ = try? mind.call("fresh_page", ["brain": true]) } // a new brain begins on a clean page; what was said stays on the screen and is still found when it fits
         if active { await open(store.talk) }
         Home.shared.look() // the computer hears which one she has now
     }

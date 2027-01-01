@@ -17,7 +17,7 @@ jobs:
           g++ -w -O2 -std=c++17 -Icore -Illama/include -Illama/ggml/include tools/nerve_exam.cpp core/room_core.cpp core/room_mind.cpp $(find llb -name 'libllama.a') $(find llb -name 'libggml.a') $(find llb -name 'libggml-cpu.a') $(find llb -name 'libggml-base.a') -lsqlite3 -lpthread -fopenmp -ldl -o nerve_exam
           if [ ${{ matrix.kind }} = plain ] && [ -n "${{ inputs.old }}" ]; then gh run download ${{ inputs.old }} -R "$GITHUB_REPOSITORY" -n brain-2 -D b && mv b/brain.gguf .; else
           pip install -q torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu 2>&1 | tail -2; pip install -q $(cat train/versions.txt) 2>&1 | tail -2
-          (cat tools/book.txt; echo; cat tools/book2.txt) | sed 's/^هي:/نور:/' > data.txt; echo '{"name":"نور","number":1,"epochs":5,"exam":["السلام عليكم","كيفك"]}' > config.json
+          (cat tools/book.txt; echo; cat tools/book2.txt) | sed 's/^هي:/نور:/' > data.txt; echo '{"name":"نور","number":1,"epochs":3,"exam":["السلام عليكم","كيفك"]}' > config.json
           python3 -c "from huggingface_hub import snapshot_download as d; d('unsloth/gemma-4-E2B', local_dir='raw', allow_patterns=['*.json','*.safetensors','*.jinja','tokenizer*'])"
           python3 train/train.py --data data.txt --config config.json --model raw --out merged --report report.txt 2>&1; rm -rf raw; ./train/finish.sh merged 1 brain.gguf work; rm -rf merged work; fi
       - run: ./nerve_exam brain.gguf tools/book.txt

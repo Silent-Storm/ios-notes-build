@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,6 +33,7 @@ type Phone struct {
 	Held    []any  `json:"held"`
 	Backup  int64  `json:"backup"`
 	Left    int    `json:"left"`    // pictures she still has ready
+	Again   int64  `json:"again"`   // he asked for the brain to go once more
 	Refused string `json:"refused"` // a brain that did not pass on the phone, and why
 }
 
@@ -96,18 +99,33 @@ func phoneView() M {
 			n++
 		}
 	}
-	return M{"link": link, "home": home(), "seen": p.Seen, "app": p.App, "brain": p.Brain, "got": p.Got, "release": st.Release, "held": p.Held, "refused": p.Refused, "backup": p.Backup, "left": p.Left, "news": news, "pics": n, "parts": st.Parts}
+	return M{"link": link, "home": home(), "seen": p.Seen, "app": p.App, "brain": p.Brain, "got": p.Got, "release": st.Release, "again": p.Again, "held": p.Held, "refused": p.Refused, "backup": p.Backup, "left": p.Left, "news": news, "pics": n, "parts": st.Parts}
 }
 
-var shas = map[string]string{}
+// What a big file is, counted once and kept on the disk. Counting 3.5 GB takes minutes on a flash drive, so it never happens while anything waits for it.
+var (
+	shaMu   sync.Mutex
+	shas    map[string]string
+	counted struct{ now, all int64 }
+)
 
-func shaOf(p string) string {
+func shaKey(p string) string {
 	i, err := os.Stat(p)
 	if err != nil {
 		return ""
 	}
-	k := fmt.Sprint(p, i.Size(), i.ModTime().UnixNano())
-	if s := shas[k]; s != "" {
+	return fmt.Sprint(filepath.Base(p), "|", i.Size(), "|", i.ModTime().Unix())
+}
+func shaOf(ctx context.Context, p string) string {
+	k := shaKey(p)
+	shaMu.Lock()
+	defer shaMu.Unlock()
+	if shas == nil {
+		shas = map[string]string{}
+		b, _ := os.ReadFile(path("ملفات البرنامج", "sums.json"))
+		json.Unmarshal(b, &shas)
+	}
+	if s := shas[k]; s != "" || k == "" {
 		return s
 	}
 	f, err := os.Open(p)
@@ -115,15 +133,55 @@ func shaOf(p string) string {
 		return ""
 	}
 	defer f.Close()
-	h := sha256.New()
-	io.Copy(h, f)
+	h, b := sha256.New(), make([]byte, 4<<20)
+	for {
+		if ctx.Err() != nil {
+			return ""
+		}
+		n, err := f.Read(b)
+		h.Write(b[:n])
+		mu.Lock()
+		counted.now += int64(n)
+		mu.Unlock()
+		if err != nil {
+			break
+		}
+	}
 	shas[k] = hex.EncodeToString(h.Sum(nil))
+	o, _ := json.Marshal(shas)
+	writeSafe(path("ملفات البرنامج", "sums.json"), o)
 	return shas[k]
 }
 
+// A picture as the phone gets it, made once.
+func jpegKept(p string, most int) []byte {
+	k := shaKey(p)
+	if k == "" {
+		return nil
+	}
+	h := sha256.Sum256([]byte(fmt.Sprint(k, "|", most)))
+	f := path("ملفات البرنامج", "صور جاهزة", hex.EncodeToString(h[:12])+".jpg")
+	if b, err := os.ReadFile(f); err == nil && len(b) > 0 {
+		return b
+	}
+	b := jpegOf(p, most)
+	if b != nil {
+		writeSafe(f, b)
+	}
+	return b
+}
+
 // Made when he presses «حدّث»: everything together, one state.
-func pack() ([]item, error) {
+// It looks at everything under the lock, for a moment, and does the slow part outside it.
+func pack(ctx context.Context) []item {
 	o := []item{}
+	mu.Lock()
+	type todo struct {
+		kind, id, file, about string
+		most                  int
+		meta                  M
+	}
+	slow := []todo{}
 	add := func(kind, id, name, file string, data []byte, meta M) {
 		x := item{ID: id, Kind: kind, Name: name, Meta: meta, file: file, data: data}
 		if file != "" {
@@ -131,7 +189,7 @@ func pack() ([]item, error) {
 			if err != nil {
 				return
 			}
-			x.Size, x.Sha = i.Size(), shaOf(file)
+			x.Size, x.Sha = i.Size(), shaOf(ctx, file)
 		} else {
 			h := sha256.Sum256(data)
 			x.Size, x.Sha = int64(len(data)), hex.EncodeToString(h[:])
@@ -139,39 +197,79 @@ func pack() ([]item, error) {
 		o = append(o, x)
 	}
 	j := func(v any) []byte { b, _ := json.Marshal(v); return b }
+	add("nerve", "nerve", "", "", j(nerveForPhone()), nil)
 	add("profile", "profile", "", "", j(st.Profile), nil)
 	add("words", "words", "", "", j(st.Words), nil)
-	if b := jpegOf(facePath(), 1024); b != nil {
-		add("face", "face", "", "", b, nil)
-	}
-	if b := brain(st.Send); b != nil {
-		add("brain", fmt.Sprintf("brain-%d", b.Num), "", brainFile(b.Num), nil, M{"num": b.Num})
-	}
+	slow = append(slow, todo{kind: "face", id: "face", file: facePath(), most: 1024})
 	here, his := []M{}, []M{}
 	for _, p := range st.Pics {
 		if p.State == "yes" || p.State == "sent" {
+			slow = append(slow, todo{kind: "picture", id: p.ID, file: path("الصور", p.File), most: 1280, meta: M{"about": p.About, "secret": p.Secret}})
 			here = append(here, M{"file": "home-" + p.ID + ".jpg", "about": p.About})
-			if b := jpegOf(path("الصور", p.File), 1280); b != nil {
-				add("picture", p.ID, "", "", b, M{"about": p.About, "secret": p.Secret})
-			}
 		}
 	}
 	for _, p := range st.Mine {
-		if b := jpegOf(path("صوري", p.File), 1000); b != nil {
-			his = append(his, M{"file": "mine-" + p.ID + ".jpg", "about": p.About})
-			add("mine", p.ID, "", "", b, nil)
-		}
+		slow = append(slow, todo{kind: "mine", id: p.ID, file: path("صوري", p.File), most: 1000})
+		his = append(his, M{"file": "mine-" + p.ID + ".jpg", "about": p.About})
 	}
 	add("album", "album", "", "", j(M{"album": here, "mine": his}), nil) // what he took away here goes away there too, unless she already sent it
+	big := []todo{}
+	if b := brain(st.Send); b != nil {
+		big = append(big, todo{kind: "brain", id: fmt.Sprintf("brain-%d", b.Num), file: brainFile(b.Num), meta: M{"num": b.Num}})
+	}
 	for _, t := range tools {
 		for _, k := range st.Parts {
 			if k == t.Key && toolReady(k) {
-				add("part", "part-"+k, t.Phone, toolPath(t), nil, M{"key": k})
+				big = append(big, todo{kind: "part", id: "part-" + k, about: t.Phone, file: toolPath(t), meta: M{"key": k}})
 			}
 		}
 	}
 	o = append(o, monthItems()...) // only while it is open with his password
-	return o, nil
+	counted.now, counted.all = 0, 0
+	for _, x := range big {
+		if i, err := os.Stat(x.file); err == nil {
+			counted.all += i.Size()
+		}
+	}
+	mu.Unlock()
+	for _, x := range slow {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if b := jpegKept(x.file, x.most); b != nil {
+			add(x.kind, x.id, "", "", b, x.meta)
+		}
+	}
+	for _, x := range big {
+		if add(x.kind, x.id, x.about, x.file, nil, x.meta); ctx.Err() != nil {
+			return nil
+		}
+	}
+	return o
+}
+
+var packing context.CancelFunc
+
+// Starts getting ready in the background. Everything else goes on meanwhile.
+func prepare() {
+	if packing != nil {
+		packing()
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	packing, packed = stop, nil
+	go func() {
+		defer func() {
+			if e := recover(); e != nil {
+				log.Println("pack", e)
+			}
+		}()
+		p := pack(ctx)
+		mu.Lock()
+		if ctx.Err() == nil {
+			packed, packing = p, nil
+		}
+		mu.Unlock()
+	}()
 }
 
 var packed []item
@@ -199,10 +297,14 @@ func servePhone() {
 	mux.HandleFunc("GET /m", open(func(w http.ResponseWriter, r *http.Request, about string) {
 		mu.Lock()
 		defer mu.Unlock()
-		if packed == nil && st.Release > 0 {
-			packed, _ = pack()
+		if packed == nil && packing == nil && st.Release > 0 {
+			prepare()
 		}
-		b, _ := json.Marshal(M{"release": st.Release, "items": packed})
+		busy := 0
+		if packing != nil {
+			busy = 1
+		}
+		b, _ := json.Marshal(M{"release": st.Release, "items": packed, "preparing": busy})
 		w.Write(box(b, about))
 	}))
 	mux.HandleFunc("GET /f", open(func(w http.ResponseWriter, r *http.Request, about string) {
@@ -264,6 +366,7 @@ func servePhone() {
 			Given   []string                       `json:"given"`
 			Months  map[string]string              `json:"months"`
 			Back    []string                       `json:"back"`
+			His     M                              `json:"his"`
 		}
 		json.Unmarshal(t, &x)
 		mu.Lock()
@@ -289,6 +392,9 @@ func servePhone() {
 					p.About, p.By, p.Saw = y.About, "eye", y.About
 				}
 			}
+		}
+		if x.His != nil { // what he wrote about himself on the phone
+			nerveFromPhone(x.His)
 		}
 		monthsTaken(x.Months)
 		for _, m := range x.Back { // he brought its talk back on the phone: the month begins again
@@ -374,13 +480,33 @@ func init() {
 				}
 			}
 		}
-		p, err := pack()
-		if err != nil {
-			return nil, err
-		}
-		st.Release, packed = time.Now().Unix(), p
+		st.Release = time.Now().Unix()
 		save()
-		return M{"release": st.Release, "count": len(p)}, nil
+		prepare()
+		return M{"release": st.Release}, nil
+	}
+	acts["preparing"] = func(q M, r *http.Request) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if yes(q, "stop") && packing != nil {
+			packing()
+			packing, st.Release = nil, 0
+			save()
+		}
+		part := 0.0
+		if counted.all > 0 {
+			part = min(1, float64(counted.now)/float64(counted.all))
+		}
+		return M{"on": packing != nil, "part": part, "count": len(packed), "stopped": st.Release == 0}, nil
+	}
+	acts["resend"] = func(q M, r *http.Request) (any, error) { // a brain the phone refused goes again
+		mu.Lock()
+		defer mu.Unlock()
+		st.Phone.Refused, st.Phone.Again = "", time.Now().Unix()
+		st.Release = time.Now().Unix()
+		save()
+		prepare()
+		return nil, nil
 	}
 	acts["new_key"] = func(q M, r *http.Request) (any, error) {
 		mu.Lock()

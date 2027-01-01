@@ -73,6 +73,11 @@ type State struct {
 	Parts    []string          `json:"parts"` // big files offered to the phone
 	Release  int64             `json:"release"`
 	Threads  int               `json:"threads"`
+	Nerve    *Nerve            `json:"nerve"`
+	NerveBefore *Nerve         `json:"nerve_before"`
+	Swaps    []Swap            `json:"swaps"` // his words instead of theirs, in every book
+	Design   Design            `json:"design"`
+	Stars    map[string]int    `json:"stars"` // talks he marked, by what they say
 }
 type Words struct {
 	Ok []string `json:"ok"`
