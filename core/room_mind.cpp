@@ -1859,6 +1859,7 @@ struct room_mind {
     }
 
 #include "room_page.h"
+#include "room_nerves.h"
     // ---------- conversation ----------
     long long last_from(bool mine) {
         auto r = run("SELECT max(at) a FROM message WHERE mine=? AND at<=?", {mine, now});
@@ -2901,6 +2902,10 @@ struct room_mind {
         if (cmd == "own_put") return own_put(q.value("table", "message"), q.at("id"), q.at("text"));
         if (cmd == "limits") { if (q.contains("words")) set("limits", q["words"]); return {{"words", setting("limits", json::object())}, {"fixed", LIMITS_TEXT}, {"held", setting("held", json::array())}}; }
         if (cmd == "passes") return {{"passes", !barred(q.at("text"))}};
+        if (cmd == "nerve") { if (q.contains("nerve")) { const json was = setting("nerve", json::object()); if (q["nerve"] != was) { set("nerve", q["nerve"]); new_page(); } } return {{"nerve", setting("nerve", json::object())}}; }
+        if (cmd == "world") { json w = setting("world", json::object()); for (auto k : {"his", "hers"}) if (q.contains(k)) { w[k] = q[k]; w[k]["at"] = now; } set("world", w); if (q.contains("news")) set("news", {{"text", q["news"]}, {"at", now}}); return {{"world", w}}; }
+        if (cmd == "nerve_near") { set("who_near", q.at("on")); return json::object(); }
+        if (cmd == "nerves") return {{"who", nerve_who()}, {"now", nerve_now(q.value("text", ""))}};
         if (cmd == "profile") { for (auto k : {"his", "hers"}) if (q.contains(k)) set((string("profile_") + k).c_str(), q[k]); return {{"his", setting("profile_his", json::object())}, {"hers", setting("profile_hers", json::object())}}; }
         if (cmd == "guard") { if (q.contains("clear")) { guard_clear(); run("DELETE FROM setting WHERE key='doubt'"); set("sure", now); } const json g = setting("guard", nullptr); return {{"guard", guard()}, {"from", g.is_object() ? g["from"] : json(0)}}; }
         if (cmd == "phone_line") { // small words of a call, for what is happening at this moment
@@ -2983,7 +2988,7 @@ struct room_mind {
             run("BEGIN IMMEDIATE");
             try {
                 for (auto t : {"message", "memory"}) run(string("DELETE FROM ") + t);
-                run("DELETE FROM setting WHERE key NOT IN('tune','trial')"); // an old backup does not undo a newer update file
+                run("DELETE FROM setting WHERE key NOT IN('tune','trial','nerve','world')"); // an old backup does not undo a newer update file
                 for (auto & m : b.at("messages"))
                     run("INSERT INTO message(id,mine,text,at,kind,learned,note,reply_to,media,file,extra,edited) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                         {m.at("id"), m.at("mine"), m.at("text"), m.at("at"), m.at("kind"), m.at("learned"), m.at("note"), m.value("reply_to", json(nullptr)), m.value("media", json(nullptr)),
@@ -3011,7 +3016,7 @@ struct room_mind {
         }
         if (cmd == "wipe") {
             for (auto t : {"message", "memory", "taste", "life", "album", "plan", "status", "recap", "bin"}) run(string("DELETE FROM ") + t);
-            run("DELETE FROM setting WHERE key NOT IN('tune','trial')"); // the update file is about her, not about him
+            run("DELETE FROM setting WHERE key NOT IN('tune','trial','nerve','world')"); // the update file is about her, not about him
             fill_taste();
             run("PRAGMA wal_checkpoint(TRUNCATE)");
             run("VACUUM");

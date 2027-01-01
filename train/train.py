@@ -12,8 +12,9 @@ def pages(text, me):
         if lines[0].startswith("##"):  # صفحة من «مين هي»: تُقرأ كلها
             t = "\n".join(l.lstrip("# ") for l in lines) + "\n"; out.append((t, [(0, len(t), len(t))], True)); continue
         if not lines[0].startswith("#"): lines.insert(0, "#")
-        out.append(page(lines, me))
-    return [p for p in out if p[1]]
+        p = page([l.replace("{اسمه}", "سامي") for l in lines], me)
+        if p[1]: out.append((*p, lines))
+    return out
 
 def page(lines, me):
     t, spans = "", []
@@ -25,9 +26,43 @@ def page(lines, me):
         else: t += l + "\n"
     return t, spans, False
 
+# الأعصاب: أسطر قصيرة بتوقف مع المحادثة (مين هي، مين هو، الوقت). هون كلها مخترعة وبتتغير كل دورة،
+# فالعقل بيتعلم يقرأها، وما بيحفظ ولا معلومة حقيقية. «{اسمه}» بالكتب بينحط مكانها اسم مخترع، نفسه بالعصب.
+NAMES = "سامي رامي خالد يزن عمر باسل طارق نادر وسيم أنس فادي زيد مراد هشام إياد كريم ليث تامر عادل رائد منير سعيد جمال ماهر".split()
+TOWNS = "حيفا الناصرة رام الله نابلس يافا عكا الخليل جنين بيت لحم طولكرم القدس غزة أريحا الطيبة".replace("رام الله", "رام_الله").replace("بيت لحم", "بيت_لحم").split()
+JOBS = "نجار|بمخبز|سواق باص|معلم مدرسة|بكراج|بصيدلية|مصور|كهربجي|بمطبعة|محاسب|مزارع|بمحل تلفونات".split("|"); HERS = "بتشتغل بمكتبة|بتدرس رسم|بتشتغل بعيادة|بتخيّط|بتشتغل بمحل حلويات|بتعلّم أطفال|بتشتغل بالبيت عالكمبيوتر".split("|")
+LIKES = "السمك|الشاي بنعنع|كرة القدم|المشي|الكنافة|القطط|البحر|أفلام قديمة|الفلافل|السباحة|الزراعة|المطر".split("|"); MONTHS = "كانون الثاني|شباط|آذار|نيسان|أيار|حزيران|تموز|آب|أيلول|تشرين الأول|تشرين الثاني|كانون الأول".split("|")
+DAYS = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"]; HOURS = ["اثنعش", "وحدة", "ثنتين", "ثلاثة", "أربعة", "خمسة", "ستة", "سبعة", "ثمانية", "تسعة", "عشرة", "إحدعش"]
+PARTS = {"الفجر": (5, 6), "الصبح": (7, 10), "الظهر": (11, 14), "العصر": (15, 16), "المغرب": (17, 17), "المسا": (18, 20), "الليل": (21, 23), "نص الليل": (0, 1), "آخر الليل": (2, 4)}
+def smooth(t): return re.sub("[أإآ]", "ا", t).replace("ة", "ه").replace("ى", "ي").replace("ثلاثاء", "ثلاثا").replace("اربعاء", "اربعا").replace("الاثنين", "الاثنين").replace("اتنين", "اثنين")
+def dress(lines, me, r):
+    """محادثة وحدة مع أعصاب مخترعة. اللي بيعاكس كلام المحادثة نفسها ما بينكتب."""
+    name = r.choice(NAMES); lines = [l.replace("{اسمه}", name) for l in lines]; body = smooth(" ".join(lines)); head = smooth(lines[0]) if lines[0].startswith("#") else ""; has = lambda *w: any(x in body for x in w)
+    if r.random() < 0.12: return lines
+    she = [f"اسمها {me}"]; he = [f"اسمه {name}"]; t1, t2 = (r.choice(TOWNS).replace("_", " ") for _ in "12")
+    if not has("عمري", "عمرك", " سنه"): she.append(f"عمرها {r.randint(22, 29)} سنة"); he.append(f"عمره {r.randint(24, 45)} سنة") if r.random() < .6 else None
+    if not has("ساكن", "بيتنا ب", "ساكنه"): she.append("ساكنة ب" + t1); he.append("ساكن ب" + t2)
+    if not has("شغل", "دوام", "بشتغل"): he.append("بيشتغل " + r.choice(JOBS)); she.append(r.choice(HERS))
+    she += ["بتحب " + x for x in r.sample(LIKES, r.randint(0, 2))]; he += ["بيحب " + x for x in r.sample(LIKES, r.randint(0, 2))]; r.shuffle(he) if r.random() < .3 else None
+    who = ["# هي: " + ". ".join(she) + ".", "# هو: " + ". ".join(he) + "."]
+    if r.random() < .5: who.append("# بيناتهم: " + r.choice(["مع بعض من سنة", "مع بعض من الصيف", "بيحكوا كل يوم", "تعرفوا على بعض من شهرين"]) + ".")
+    day = next((i for i, d in enumerate(DAYS) if smooth(d) in head), None); said = [(i, d) for i, d in enumerate(DAYS) if smooth(d) in body.replace(head, "", 1)]; known = day is not None
+    for i, d in said:
+        want = (i - 1) % 7 if "بكرا " + smooth(d) in body or "بكره " + smooth(d) in body else i if "اليوم " + smooth(d) in body else (i + 1) % 7 if "مبارح " + smooth(d) in body else None
+        if want is not None and not known: day, known = want, True
+    sure = known or not said; day = r.randrange(7) if day is None else day
+    part = next((p for p in ("نص الليل", "آخر الليل", *PARTS) if smooth(p) in head), None) or next((p for p in PARTS if smooth(p) in body), None) or r.choice(list(PARTS)); a, b = PARTS[part]; h = r.randint(a, b)
+    now = [f"هسا {DAYS[day]} {part}، {r.randint(1, 28)} {r.choice(MONTHS)} {r.randint(2026, 2031)}" + ("" if has("الساعه", "ساعه") else f"، الساعة {HOURS[h % 12]}" + r.choice(["", " وربع", " ونص", " وعشرة", ""])), f"مبارح {DAYS[day - 1]} وبكرا {DAYS[(day + 1) % 7]}"] if sure else []
+    if now and not has("شتا", "مطر", "شمس", "برد", "شوب", "ثلج", "الجو", "الطقس") and r.random() < .6: now.append(f"الجو عنده ب{t2} {r.choice(['صافي', 'غيوم', 'شتا', 'شمس', 'هوا'])} {r.randint(5, 34)} درجة")
+    now = ["# " + ". ".join(now) + "."] if now else []
+    first = lines[:1] if lines[0].startswith("#") else []; rest = lines[len(first):]; his = [i for i, l in enumerate(rest) if l.startswith("هو:") and (i == 0 or not rest[i - 1].startswith("هو:"))]
+    if not his: return first + who + now + rest
+    k = r.choice(his)
+    return first + rest[:k] + who + now + rest[k:] if k > 6 else first + who + rest[:k] + now + rest[k:]
+
 def encode(tok, p, limit):
     """أرقام الصفحة، أي منها كلامها، ووزن كل رقم: لحظة السكوت أثقل، حتى تتعلم متى يأتي دوره."""
-    text, spans, _ = p
+    text, spans = p[:2]
     e = tok(text, add_special_tokens=False, return_offsets_mapping=True)
     ids = [tok.bos_token_id] + e["input_ids"]; lab = [-100]; w = [0.0]
     for (a, b), i in zip(e["offset_mapping"], e["input_ids"]):
@@ -50,7 +85,9 @@ def main():
     talks = [p for p in data if not p[2]]; life = [p for p in data if p[2]]; random.shuffle(talks)
     n = 0 if len(talks) < 12 else max(2, round(len(talks) * 0.08)); held, talks = talks[:n], talks[n:]
     long_ = sum(len(tok(p[0])["input_ids"]) > limit for p in talks)
-    train = [encode(tok, p, limit) for p in talks + life]; test = [encode(tok, p, limit) for p in held]
+    fate = random.Random(5); worn = lambda p: p if p[2] else page(dress(list(p[3]), me, fate), me)
+    draw = lambda: [encode(tok, worn(p), limit) for p in talks + life]
+    train = draw(); test = [encode(tok, worn(p), limit) for p in held]
     print(f"محادثات للتدريب {len(talks)}، للامتحان {len(held)}، صفحات عن حياتها {len(life)}، أطول من اللازم {long_}", flush=True)
     cuda = torch.cuda.is_available(); dev = "cuda:0" if cuda else "cpu"
     def load(dtype, where): return AutoModelForCausalLM.from_pretrained(a.model, dtype=dtype, device_map=where, low_cpu_mem_usage=True)
@@ -107,6 +144,7 @@ def main():
     group = 4 if len(train) > 30 else 2; epochs = int(cfg.get("epochs", 0)) or (6 if len(train) < 150 else 5 if len(train) < 400 else 4); steps = math.ceil(len(train) / group) * epochs; lr = float(cfg.get("lr", 1.5e-4))
     best, log, step = check(), [], 0; log.append((0, None, best)); print("قبل التدريب:", best, flush=True); stop = False
     for ep in range(epochs):
+        train = draw() if ep else train # كل دورة بأعصاب غير
         order = list(range(len(train))); random.shuffle(order); model.train(); seen = tot = 0
         for i in range(0, len(order), group):
             part = [train[j] for j in order[i:i + group]]; k = sum(sum(x[2][1:]) for x in part) or 1

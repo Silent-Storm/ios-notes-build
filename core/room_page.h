@@ -41,7 +41,7 @@
         if (n > 90) { from = run("SELECT id FROM message WHERE kind!='later' ORDER BY id DESC LIMIT 1 OFFSET 53")[0]["id"]; if (move) set("page_from", from); } // forward in one step, so what was read stays read
         return from;
     }
-    string when_line(long long at) { const auto c = local(at, off); return string(weekday(c.wday)) + " " + part_of_day(c.hour); }
+    string when_line(long long at) { const auto c = local(at, off); return string(weekday(c.wday)) + " " + part_at(at); }
     string known_line() {
         string o; const long long today = local(now, off).daynum; int n = 0;
         for (auto & r : run("SELECT text, kind, created FROM memory WHERE status='kept' AND kind!='كلمة' ORDER BY kind!='شخصي', updated DESC LIMIT 24")) {
@@ -115,23 +115,24 @@
     sheet write_page(bool raw, bool first, const string & hint, long long at) {
         const bool child = guard() == 2; const long long from = page_from(true);
         auto rows = run("SELECT id, mine, text, at, media, extra, reply_to, reaction FROM message WHERE id>=? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY at, id", {from});
-        const string head = child ? "ولد صغير ماسك التلفون." : when_line(rows.empty() ? at : rows[0]["at"].get<long long>()) + "." + known_line();
+        const string head = child ? "ولد صغير ماسك التلفون." : when_line(rows.empty() ? at : rows[0]["at"].get<long long>()) + "." + (raw ? "" : known_line());
         const string him = "هو:", me = her_name + ":"; string o; long long before = rows.empty() ? at : rows[0]["at"].get<long long>();
         long long ask = -1; string asked; for (auto it = rows.rbegin(); it != rows.rend() && (*it)["mine"] == 1; ++it) { ask = (*it)["id"]; asked = on_page(*it) + "\n" + asked; }
         const string old_ = child || ask < 0 ? "" : remembered(asked, from);
         if (raw) {
-            o = "# " + head + "\n"; string touch;
+            const bool near = setting("who_near", true).get<bool>() && rows.size() > 12; // on a long page who they are stands beside what he says now, or a small brain forgets it
+            o = "# " + head + "\n" + (child || near ? "" : nerve_who()); string touch; const string fresh_ = child ? "" : (near ? nerve_who() : "") + nerve_now(asked);
             for (auto & r : rows) {
-                if (r["id"] == ask) o += old_;
+                if (r["id"] == ask) o += fresh_ + old_;
                 const long long t = r["at"]; if (t - before > 4 * 3600) o += "# " + when_line(t) + ".\n"; before = t;
                 string say = on_page(r); if (r["mine"] == 0 && !touch.empty()) { say = "(تفاعل: " + touch + ")" + (say.empty() ? "" : " " + say); touch.clear(); } else if (!touch.empty()) { o += me + " (تفاعل: " + touch + ")\n"; touch.clear(); }
                 if (r["mine"] == 1 && !r["reaction"].is_null()) touch = calm(r["reaction"]); // what she put on his words stands before what she says next
-                if (say.empty()) continue; if (&r == &rows.back() && r["mine"] == 1 && asks_time(r["text"])) o += "# الساعة " + spoken_time(local(now, off)) + ".\n"; for (char & c : say) if (c == '\n') c = ' ';
+                if (say.empty()) continue; for (char & c : say) if (c == '\n') c = ' ';
                 o += (r["mine"] == 1 ? him : me) + " " + say + "\n";
                 if (r["mine"] == 0 && !r["reaction"].is_null()) o += him + " (تفاعل: " + calm(r["reaction"]) + ")\n"; // and what he put on hers
             }
             if (!touch.empty()) o += me + " (تفاعل: " + touch + ")\n";
-            if (first && (!hint.empty() || at - before > 4 * 3600)) o += "# " + when_line(at) + "." + (hint.empty() ? "" : " " + calm(hint)) + "\n";
+            if (first) o += fresh_ + (hint.empty() ? "" : "# " + calm(hint) + "\n");
             return {o + me, false, {"\n" + him, "\n#", "\n\n"}};
         }
         string who = tune().value("sheet", string("إنتِ ") + her_name + "، بنت كبيرة بتراسل شب بتعرفه منيح عالواتساب. بتكتبي فلسطيني، رسائل قصيرة وعادية.");

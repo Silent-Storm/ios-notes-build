@@ -1,0 +1,23 @@
+name: nerves
+on: { workflow_dispatch: { inputs: { old: { default: "" }, train: { default: "yes" } } } }
+permissions: { contents: read, actions: read }
+jobs:
+  n:
+    strategy: { fail-fast: false, matrix: { kind: [plain, dressed] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - { id: c, uses: actions/cache@v4, with: { path: llb, key: llama-linux-b13721-avx2 } }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost; sudo swapoff -a; sudo fallocate -l 14G /mnt/sw 2>/dev/null || sudo fallocate -l 14G /sw; F=$( [ -f /mnt/sw ] && echo /mnt/sw || echo /sw ); sudo chmod 600 $F; sudo mkswap -q $F; sudo swapon $F
+          sudo apt-get install -qq libsqlite3-dev >/dev/null; git clone -q --depth 1 -b b13721 https://github.com/ggml-org/llama.cpp llama
+          [ -f llb/done ] || { cmake -S llama -B llb -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON >/dev/null && cmake --build llb -j4 >/dev/null && touch llb/done; }
+          g++ -w -O2 -std=c++17 -Icore -Illama/include -Illama/ggml/include tools/nerve_exam.cpp core/room_core.cpp core/room_mind.cpp $(find llb -name 'libllama.a') $(find llb -name 'libggml.a') $(find llb -name 'libggml-cpu.a') $(find llb -name 'libggml-base.a') -lsqlite3 -lpthread -fopenmp -ldl -o nerve_exam
+          if [ ${{ matrix.kind }} = plain ] && [ -n "${{ inputs.old }}" ]; then gh run download ${{ inputs.old }} -R "$GITHUB_REPOSITORY" -n brain-2 -D b && mv b/brain.gguf .; else
+          pip install -q torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu 2>&1 | tail -2; pip install -q $(cat train/versions.txt) 2>&1 | tail -2
+          (cat tools/book.txt; echo; cat tools/book2.txt) | sed 's/^هي:/نور:/' > data.txt; echo '{"name":"نور","number":1,"epochs":5,"exam":["السلام عليكم","كيفك"]}' > config.json
+          python3 -c "from huggingface_hub import snapshot_download as d; d('unsloth/gemma-4-E2B', local_dir='raw', allow_patterns=['*.json','*.safetensors','*.jinja','tokenizer*'])"
+          python3 train/train.py --data data.txt --config config.json --model raw --out merged --report report.txt 2>&1; rm -rf raw; ./train/finish.sh merged 1 brain.gguf work; rm -rf merged work; fi
+      - run: ./nerve_exam brain.gguf tools/book.txt
