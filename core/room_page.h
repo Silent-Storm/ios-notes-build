@@ -44,7 +44,7 @@
     string when_line(long long at) { const auto c = local(at, off); return string(weekday(c.wday)) + " " + part_at(at); }
     string known_line() {
         string o; const long long today = local(now, off).daynum; int n = 0;
-        for (auto & r : run("SELECT text, kind, created FROM memory WHERE status='kept' AND kind!='كلمة' ORDER BY kind!='شخصي', updated DESC LIMIT 24")) {
+        for (auto & r : run("SELECT text, kind, created FROM memory WHERE status='kept' AND kind NOT IN('كلمة','لحظة') ORDER BY kind!='شخصي', updated DESC LIMIT 24")) {
             const string k = r["kind"]; if (k == "موضوع" && now - r["created"].get<long long>() > 14 * 86400) continue;
             if (++n > 14) break; string t = trim(from_dates(r["text"], today)); if (t.empty()) continue;
             o += " " + t + (t.back() == '.' ? "" : ".");
@@ -84,7 +84,7 @@
         static thread_local vector<old> all; static thread_local const void * whose = nullptr; static thread_local string stamp;
         auto edge = run("SELECT count(*) n, coalesce(max(id),0) m, coalesce(sum(length(text)),0) l FROM message WHERE id<? AND kind!='later'", {from})[0]; const string st = edge.dump();
         if (whose != this || stamp != st) { all.clear(); whose = this; stamp = st;
-            for (auto & r : run("SELECT id, mine, text, at, media, extra FROM message WHERE id<? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY id DESC LIMIT 100000", {from})) { r["reply_to"] = nullptr; string t = on_page(r); if (t.empty()) continue; for (char & c : t) if (c == '\n') c = ' '; all.push_back({r["id"], r["mine"].get<int>(), t, r["at"], stems(t)}); } std::reverse(all.begin(), all.end()); }
+            for (auto & r : run("SELECT id, mine, text, at, media, extra FROM message WHERE id<? AND kind!='later' AND coalesce(note,'')!='wrote' ORDER BY id DESC LIMIT 100000", {from})) { r["reply_to"] = nullptr; string t = on_page(r); if (t.empty() || (r["mine"] == 0 && against_who(t, r["at"]))) continue; for (char & c : t) if (c == '\n') c = ' '; all.push_back({r["id"], r["mine"].get<int>(), t, r["at"], stems(t)}); } std::reverse(all.begin(), all.end()); }
         if (all.empty()) return known;
         std::map<string, int> often; for (auto & m : all) for (auto & w : q) often[w] += (int) m.has.count(w);
         double whole = 0; auto worth_ = [&](const string & w) { return std::log(1.0 + (double) (all.size() + 20) / (1.0 + often[w])); }; for (auto & w : q) if (often[w]) whole += worth_(w); // a word never said before says nothing
@@ -123,11 +123,11 @@
             const bool near = setting("who_near", true).get<bool>() && rows.size() > 12; // on a long page who they are stands beside what he says now, or a small brain forgets it
             o = "# " + head + "\n" + (child || near ? "" : nerve_who()); string touch; const string fresh_ = child ? "" : (near ? nerve_who() : "") + nerve_now(asked);
             for (auto & r : rows) {
-                if (r["id"] == ask) o += fresh_ + old_;
+                if (r["id"] == ask) o += fresh_ + old_ + (child ? "" : nerve_light(asked));
                 const long long t = r["at"]; if (t - before > 4 * 3600) o += "# " + when_line(t) + ".\n"; before = t;
                 string say = on_page(r); if (r["mine"] == 0 && !touch.empty()) { say = "(تفاعل: " + touch + ")" + (say.empty() ? "" : " " + say); touch.clear(); } else if (!touch.empty()) { o += me + " (تفاعل: " + touch + ")\n"; touch.clear(); }
                 if (r["mine"] == 1 && !r["reaction"].is_null()) touch = calm(r["reaction"]); // what she put on his words stands before what she says next
-                if (say.empty()) continue; for (char & c : say) if (c == '\n') c = ' ';
+                if (say.empty() || (r["mine"] == 0 && against_who(say, t))) continue; for (char & c : say) if (c == '\n') c = ' ';
                 o += (r["mine"] == 1 ? him : me) + " " + say + "\n";
                 if (r["mine"] == 0 && !r["reaction"].is_null()) o += him + " (تفاعل: " + calm(r["reaction"]) + ")\n"; // and what he put on hers
             }
@@ -222,7 +222,7 @@
         const string text = unanswered(); if (!first && text.empty()) { auto l = run("SELECT mine FROM message WHERE at<=? AND kind!='later' ORDER BY at DESC, id DESC LIMIT 1", {now}); if (l.empty() || l[0]["mine"] != 1) return {{"waiting", false}}; }
         if (first && guard() == 2) return {{"waiting", false}};
         const sheet s = write_page(raw, first, q.value("hint", ""), at); const string w = wants(text);
-        return {{"waiting", true}, {"text", s.text}, {"special", s.special}, {"stops", s.stops}, {"plain", text}, {"wants", guard() == 2 || w == "no" || w == "longing" || w == "story" ? "" : w}, {"limit", 260}};
+        return {{"waiting", true}, {"text", s.text}, {"special", s.special}, {"stops", s.stops}, {"plain", text}, {"wants", guard() == 2 || w == "no" || w == "longing" || w == "story" ? "" : w}, {"limit", 420}};
     }
     // The older brain wraps what it says: stars, quotes, a line that only tells what it is doing.
     static string tidy_old(string t) {
@@ -240,7 +240,7 @@
     // (ضحكة) or (بهدوء) before her words is how she says them. It is not shown; it stays with the message, for her page and for her voice.
     static bool a_feeling(const string & t) { return t.find(':') == string::npos && words(t).size() && words(t).size() <= 3 && says(t, {"ضحكه", "بتضحك", "بضحك", "ضاحكه", "هدوء", "بهدوء", "هاديه", "همس", "بهمس", "بتهمس", "زعلانه", "بزعل", "زعل", "دلع", "بدلع", "معصبه", "بعصبيه", "عصبيه", "بتبكي", "ببكي", "بكي", "بكا", "خجل", "بخجل", "خجلانه", "خجوله", "حنان", "بحنان", "شوق", "بشوق", "فرح", "بفرح", "فرحانه", "مبسوطه", "تنهيده", "بتتنهد", "نعسانه", "بتعب", "تعبانه", "خايفه", "بخوف", "بحزن", "حزينه"}); }
     json raw_done(const json & q) {
-        const string me = her_name + ":"; string all = q.at("text"), line; json parts = json::array(), marks = json::array(), feels = json::array(); int dropped = 0; string why;
+        const string me = her_name + ":"; string all = q.at("text"), line; json parts = json::array(), marks = json::array(), feels = json::array(), tos = json::array(), to = nullptr; int dropped = 0; string why;
         std::istringstream in(all); bool begun = false;
         while (std::getline(in, line)) {
             line = trim(line); if (!q.value("raw", true)) line = tidy_old(line);
@@ -249,8 +249,9 @@
             string words_, feel; for (size_t i = 0; i < line.size();) { // (اغنية: ...) (صورة: ...) (صوت) are things she does
                 if (line[i] == '(') { const size_t z = line.find(')', i); if (z != string::npos) {
                     const string in_ = trim(line.substr(i + 1, z - i - 1)); const size_t c = in_.find(':'); const string k = plain(c == string::npos ? in_ : in_.substr(0, c)), v = c == string::npos ? "" : trim(in_.substr(c + 1));
-                    const string kind = k == "اغنيه" ? "song" : k == "صوره بروفايل" ? "face" : k == "صوره" ? "photo" : k == "صوت" ? "voice" : k == "فيديو" ? "video" : k == "بحث" ? "search" : k == "اتصال" ? "call" : k == "تفاعل" ? "react" : "";
+                    const string kind = k == "اغنيه" ? "song" : k == "صوره بروفايل" ? "face" : k == "صوره" ? "photo" : k == "صوت" ? "voice" : k == "فيديو" ? "video" : k == "بحث" ? "search" : k == "اتصال" ? "call" : k == "تفاعل" ? "react" : k == "حاله" ? "status" : k == "رد علي" || k == "رد علي كلامه" ? "quote" : "";
                     if (kind.empty() && a_feeling(in_)) { feel += (feel.empty() ? "" : "، ") + in_; i = z + 1; continue; }
+                    if (kind == "quote") { string x = v; for (auto y : {"«", "»", "\""}) x = replaced(x, y, ""); const auto q_ = stems(x); double top = 0; json id; if (guard() != 2) for (auto & r : run("SELECT id, text FROM message WHERE mine=1 AND kind!='later' AND id>=? ORDER BY id DESC LIMIT 60", {page_from(false)})) { const double f = plain(r["text"]) == plain(x) ? 2 : overlap(q_, stems(r["text"])); if (f > top) { top = f; id = r["id"]; } } if (top >= 0.5) { to = id; } i = z + 1; continue; }
                     if (kind == "react") { const string e = one_emoji(v); if (!e.empty() && guard() != 2) marks.push_back({{"kind", "react"}, {"what", e}}); i = z + 1; continue; }
                     if (!kind.empty()) { if (guard() != 2) marks.push_back({{"kind", kind}, {"what", v}}); i = z + 1; continue; } } }
                 words_ += line[i++];
@@ -261,9 +262,9 @@
                 string rest, cur; auto flush = [&] { if (!trim(cur).empty() && !barred(cur) && !(guard() == 2 && not_for_a_child(cur))) rest += cur; cur.clear(); };
                 for (auto c : decode(words_)) { cur += encode({c}); if (c == '.' || c == '!' || c == 0x61F || c == 0x60C || c == '?') flush(); } flush(); words_ = trim(rest);
                 if (words_.empty() || barred(words_)) continue; }
-            feels.push_back(feel); parts.push_back(words_); if (parts.size() >= 4) break;
+            feels.push_back(feel); tos.push_back(to); to = nullptr; parts.push_back(words_); if (parts.size() >= 8) break;
         }
         bool only = parts.empty() && !marks.empty(); for (auto & m : marks) only &= m["kind"] == "photo"; // he shows her a picture and she only writes one back, in his own form: that is an echo, not an answer
         if (only) { auto l = run("SELECT media FROM message WHERE mine=1 AND kind!='later' ORDER BY id DESC LIMIT 1"); only = !l.empty() && l[0]["media"] == "photo"; }
-        return {{"parts", parts}, {"feels", feels}, {"marks", marks}, {"again", (parts.empty() && marks.empty()) || only}, {"dropped", dropped}, {"why", why}};
+        return {{"parts", parts}, {"feels", feels}, {"tos", tos}, {"marks", marks}, {"again", (parts.empty() && marks.empty()) || only}, {"dropped", dropped}, {"why", why}};
     }
