@@ -10,7 +10,8 @@ import Vision
 final class Home: ObservableObject {
     static let shared = Home()
     struct Item: Decodable { struct Meta: Decodable { var num: Int?, about: String?, key: String? }; let id, kind, name, sha: String; let size: Int64; let meta: Meta? }
-    private struct News: Decodable { let release: Int64; let items: [Item]? }
+    private struct News: Decodable { let release: Int64; let items: [Item]?; let preparing: Int? }
+    @Published private(set) var preparing = false        // the computer answers, and is still getting something big ready
 
     @Published private(set) var doing: String?
     @Published private(set) var part = 0.0
@@ -110,12 +111,13 @@ final class Home: ObservableObject {
         guard paired, doing == nil else { return }
         Task {
             do {
-                let n = try JSONDecoder().decode(News.self, from: await ask("/m", quick: true)); news = n; far = false
+                let n = try JSONDecoder().decode(News.self, from: await ask("/m", quick: true)); news = n; far = false; preparing = (n.preparing ?? 0) > 0
+                if preparing { Task { guard await pause(6) else { return }; look() } }
                 let new = (n.items ?? []).filter(missing); var w: [String] = []
                 if let b = new.first(where: { $0.kind == "brain" }) { w.append("عقل \(b.meta?.num ?? 0)") }
                 let p = new.filter { ["picture", "mine"].contains($0.kind) }.count; if p > 0 { w.append(p == 1 ? "صورة" : p == 2 ? "صورتين" : p < 11 ? "\(p) صور" : "\(p) صورة") }
                 if new.contains(where: { $0.kind == "part" }) { w.append("ملفات كبيرة") }
-                if new.contains(where: { ["profile", "face", "words", "album"].contains($0.kind) }) { w.append("تغييرات صغيرة") }
+                if new.contains(where: { ["nerve", "profile", "face", "words", "album"].contains($0.kind) }) { w.append("تغييرات صغيرة") }
                 if new.contains(where: { $0.kind == "month" }) { w.append("ملخص الشهر") }
                 waiting = w
                 await tell()
@@ -123,6 +125,11 @@ final class Home: ObservableObject {
             } catch { far = true }
         }
     }
+    /// What he wrote about himself on the phone; the computer keeps the same.
+    private var hisHalf: JSON? { get { UserDefaults.standard.dictionary(forKey: "home.his") } set { UserDefaults.standard.set(newValue, forKey: "home.his") } }
+    func mine(_ his: JSON) { hisHalf = his; look() }
+    /// Something was cleared here: the next «حدّث» brings it again.
+    func again() { have = have.filter { $0.key.hasPrefix("brain") || $0.key.hasPrefix("month-") } }
     func stop() { work?.cancel(); work = nil; doing = nil }
 
     /// Everything together. The brain comes last, so she goes on talking until then.
@@ -133,8 +140,10 @@ final class Home: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = true
             defer { UIApplication.shared.isIdleTimerDisabled = false; doing = nil; work = nil }
             do {
-                let n = try JSONDecoder().decode(News.self, from: await ask("/m")); news = n; far = false
-                let order = ["profile", "words", "face", "picture", "mine", "album", "month", "part", "brain"]
+                var n = try JSONDecoder().decode(News.self, from: await ask("/m"))
+                while (n.preparing ?? 0) > 0 { doing = "الكمبيوتر عم يجهّز…"; try await Task.sleep(for: .seconds(3)); n = try JSONDecoder().decode(News.self, from: await ask("/m")) }
+                news = n; far = false; preparing = false
+                let order = ["nerve", "profile", "words", "face", "picture", "mine", "album", "month", "part", "brain"]
                 let new = (n.items ?? []).filter(missing).sorted { (order.firstIndex(of: $0.kind) ?? 9) < (order.firstIndex(of: $1.kind) ?? 9) }
                 let need = new.map(\.size).reduce(0, +), free = (try? Self.folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
                 guard free > need + 700_000_000 else { throw MindError(errorDescription: "المساحة ما بتكفي. لازم يكون فاضي \(Device.gigabytes(UInt64(need + 700_000_000))).") }
@@ -171,6 +180,7 @@ final class Home: ObservableObject {
     private func take(_ x: Item, _ file: URL) throws {
         let chat = ChatModel.shared
         switch x.kind {
+        case "nerve": if let j = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON { chat.take(nerve: j); Sky.shared.look(now: true) }
         case "profile": if let j = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON { chat.take("profile", j) }
         case "words": if let j = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON { chat.take("words", j) }
         case "face": try? FileManager.default.removeItem(at: Self.facePicture); try FileManager.default.moveItem(at: file, to: Self.facePicture); HerFace.fresh(); chat.objectWillChange.send()
@@ -247,10 +257,11 @@ final class Home: ObservableObject {
     private func tell() async {
         let sent = took
         let seen = saws, back_ = broughtBack
-        let j: JSON = ["seen": seen.map { ["file": $0.key, "about": $0.value] }, "months": months, "back": back_, "wishes": wishes, "took": sent, "given": ChatModel.shared.givenPictures(), "refused": ModelStore.shared.refused ?? "", "app": ChatModel.version, "brain": ModelStore.shared.ownNumber, "got": UserDefaults.standard.integer(forKey: "home.release"), "held": ChatModel.shared.held(), "left": ChatModel.shared.albumReady]
+        var j: JSON = ["seen": seen.map { ["file": $0.key, "about": $0.value] }, "months": months, "back": back_, "wishes": wishes, "took": sent, "given": ChatModel.shared.givenPictures(), "refused": ModelStore.shared.refused ?? "", "app": ChatModel.version, "brain": ModelStore.shared.ownNumber, "got": UserDefaults.standard.integer(forKey: "home.release"), "held": ChatModel.shared.held(), "left": ChatModel.shared.albumReady]
+        let half = hisHalf; if let half { j["his"] = half }
         if let d = try? JSONSerialization.data(withJSONObject: j) {
             guard let back = try? await ask("/say", body: d, quick: true) else { return }
-            took = took.filter { !sent.contains($0) }; saws = saws.filter { seen[$0.key] != $0.value }; broughtBack = broughtBack.filter { !back_.contains($0) }
+            if half != nil { hisHalf = nil }; took = took.filter { !sent.contains($0) }; saws = saws.filter { seen[$0.key] != $0.value }; broughtBack = broughtBack.filter { !back_.contains($0) }
             if let r = try? JSONDecoder().decode(Ready.self, from: back) { await bringWishes(r); if let m = r.months { await sendMonths(m) } }
             if !took.isEmpty { await tell() } // the picture is in the chat: the computer hears it at once
         }

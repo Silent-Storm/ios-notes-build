@@ -12,10 +12,14 @@ final class Awake {
     private var work: Task<Void, Never>?
     private let quiet = Engine()
 
-    static var wanted: Bool { UserDefaults.standard.bool(forKey: "awake") }
+    /// "off", "charging" or "always".
+    static var mode: String { UserDefaults.standard.string(forKey: "awake.mode") ?? (UserDefaults.standard.bool(forKey: "awake") ? "always" : "off") }
+    static var wanted: Bool { mode != "off" }
+    static var least: Int { UserDefaults.standard.object(forKey: "awake.battery") as? Int ?? 30 }
     private var allowed: Bool {
-        let p = ProcessInfo.processInfo
-        return Self.wanted && (Device.battery ?? 100) >= 30 && !p.isLowPowerModeEnabled && p.thermalState != .serious && p.thermalState != .critical
+        let p = ProcessInfo.processInfo; UIDevice.current.isBatteryMonitoringEnabled = true
+        let plugged = [.charging, .full].contains(UIDevice.current.batteryState)
+        return (Self.mode == "always" || (Self.mode == "charging" && plugged)) && (plugged || ((Device.battery ?? 100) >= Self.least && !p.isLowPowerModeEnabled)) && p.thermalState != .serious && p.thermalState != .critical
     }
 
     /// She will be able to finish her answer after he has left.
@@ -35,13 +39,17 @@ final class Awake {
         } catch { player = nil; return }
         work = Task { [weak self] in
             await ChatModel.shared.rest() // the graphics memory is given back; writing here uses the ordinary chip
-            var first = true
+            // Nothing here looks at the clock to decide for her. She thinks when something happens: he answered, or the last thing she had waiting has arrived.
             while let self, !Task.isCancelled {
-                // Whether she writes then depends on what is on her mind, not on the minute. An answer he sent from a notification is read at once.
-                for _ in 0..<(first ? 1 : 48) { do { try await Task.sleep(for: .seconds(5)) } catch { return }; if self.hurry { break } }
-                first = false; self.hurry = false
+                self.hurry = false
                 guard self.allowed else { self.stop(); return }
-                await ChatModel.shared.moment(self.quiet, file)
+                let waiting = await ChatModel.shared.think(self.quiet, file)
+                let until = waiting ? ChatModel.shared.lastWaiting?.addingTimeInterval(3) : nil
+                while !self.hurry { // asleep, until then
+                    if let until, Date() > until { break }
+                    do { try await Task.sleep(for: .seconds(min(20, max(1, until?.timeIntervalSinceNow ?? 20)))) } catch { return }
+                    if !self.allowed { self.stop(); return }
+                }
             }
         }
     }

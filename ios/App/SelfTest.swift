@@ -129,11 +129,16 @@ enum SelfTest {
         } catch { check("page", false, error.localizedDescription) }
         check("mind", (try? Mind.shared.call("settings")) != nil)
         // An appointment caught from the talk, and gone again with its message. An update file tried and taken back.
-        if let h = try? Mind.shared.call("heard", ["text": "بكرا عندي اجتماع الساعة 10"]), let id = h["id"] as? Int {
-            let caught = (h["planned"] as? [JSON])?.count == 1 && (try? Mind.shared.call("own"))?["none"] as? Bool == false
-            let dropped = ((try? Mind.shared.call("delete_message", ["id": id]))?["dropped"] as? [Any])?.count == 2
-            check("appointment", caught && dropped)
-        } else { check("appointment", false) }
+        do { // what she expects waits, arrives in her own hours, and goes when he speaks; the nerve outlives a clearing
+            _ = try Mind.shared.call("nerve", ["nerve": ["hers": ["birth": "2002-05-14", "city": "حيفا"], "his": ["name": "سامي", "lines": ["بيحب الشاي"]]] as JSON])
+            _ = try Mind.shared.call("heard", ["text": "طيب"]); let w = try Mind.shared.call("expect_done", ["text": " بعد نص ساعة.\n\(Persona.name): وينك\n# بعد ساعتين.\n\(Persona.name): قلقت"])
+            let parts = w["parts"] as? [JSON] ?? []; for x in parts { _ = try Mind.shared.call("said", ["parts": [x], "kind": "later"]) }
+            let gone = try Mind.shared.call("heard", ["text": "رجعت"])["dropped"] as? [Any] ?? []
+            let who = try Mind.shared.call("nerves")["who"] as? String ?? ""
+            check("expectation", parts.count == 2 && gone.count == 2 && who.contains("بيحب الشاي") && who.contains("عمرها"), "\(parts.count) \(gone.count)")
+        } catch { check("expectation", false, error.localizedDescription) }
+        let sky = await Sky.weather("حيفا"), feed = await Sky.news(about: "الطقس"); check("sky", sky?["sky"] != nil && sky?["lat"] != nil, "\(sky ?? [:])"); check("news", !feed.isEmpty, "\(feed.count)")
+        check("topic", Finder.topic("ابحثيلي عن محل كوتشوك") == "محل كوتشوك")
         do {
             _ = try ChatModel.shared.update(from: Data(#"{"format":"character-update","version":900,"needs":6,"title":"تجربة"}"#.utf8))
             let on = ChatModel.shared.trialLeft > 170_000; ChatModel.shared.undoUpdate()

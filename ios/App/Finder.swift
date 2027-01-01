@@ -23,7 +23,8 @@ enum Finder {
         switch kind {
         case "song": return try await song(query, seed)
         case "picture": return try await picture(query, seed)
-        default: return try await fact(query)
+        case "video": return video(query)
+        default: return await anything(query)
         }
     }
 
@@ -123,9 +124,31 @@ enum Finder {
         }
     }
 
+    /// What is left of a question when the asking is taken off: "ابحثيلي عن محل كوتشوك" -> "محل كوتشوك".
+    static func topic(_ text: String) -> String {
+        let off: Set<String> = ["ابحثيلي", "ابحثي", "دوريلي", "دوري", "شوفيلي", "شوفي", "جيبيلي", "لاقيلي", "على", "عالنت", "بالنت", "النت", "من", "عن", "لي", "حبيبتي", "لو", "سمحتي", "ممكن", "بدي", "بجوجل", "جوجل", "هسا", "هلأ", "بالله", "يا", "إذا", "بتقدري", "تبحثي", "تدوري", "معلومات", "شو", "اعرفي"]
+        let w = text.replacingOccurrences(of: "؟", with: " ").replacingOccurrences(of: "،", with: " ").split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        var a = 0, z = w.count; while a < z, off.contains(w[a]) { a += 1 }; while z > a, off.contains(w[z - 1]) { z -= 1 }
+        return w[a..<z].prefix(9).joined(separator: " ")
+    }
+    /// His own sites first, then the encyclopedia, then today's news; and the door to Google when none of them knows.
+    private static func anything(_ query: String) async -> Found? {
+        let words = query.split(separator: " ").map(String.init).filter { $0.count > 2 }
+        func close(_ t: String) -> Bool { words.isEmpty || words.filter { t.contains($0.hasPrefix("ال") ? String($0.dropFirst(2)) : $0) }.count * 2 >= words.count }
+        for site in Sky.sites where site.search { if let hit = await Sky.headlines(site).first(where: { close($0.title) }) { return Found(kind: "fact", title: hit.title, more: hit.text, link: hit.link, source: site.name, image: nil, extraLink: web(query)) } }
+        if let f = try? await fact(query), close(f.title + " " + f.more) { return f }
+        if let n = await Sky.news(about: query).first(where: { close($0.title) }) { return Found(kind: "fact", title: n.title, more: n.text, link: n.link, source: "أخبار", image: nil, extraLink: web(query)) }
+        return Found(kind: "fact", title: "نتايج البحث: \(query)", more: "", link: web(query), source: "Google", image: nil, extraLink: nil)
+    }
+    static func web(_ query: String) -> String { var g = URLComponents(string: "https://www.google.com/search")!; g.queryItems = [URLQueryItem(name: "q", value: query)]; return g.url!.absoluteString }
+    private static func video(_ query: String) -> Found? {
+        var t = URLComponents(string: "https://www.youtube.com/results")!; t.queryItems = [URLQueryItem(name: "search_query", value: query)]
+        return Found(kind: "video", title: query, more: "", link: t.url!.absoluteString, source: "YouTube", image: nil, extraLink: nil)
+    }
+
     private static func fact(_ query: String) async throws -> Found? {
         let r = try await get("https://ar.wikipedia.org/w/api.php", [
-            "action": "query", "format": "json", "generator": "search", "gsrsearch": query, "gsrlimit": "1", "prop": "extracts|pageimages|info",
+            "action": "query", "format": "json", "generator": "search", "gsrsearch": query, "gsrlimit": "1", "redirects": "1", "prop": "extracts|pageimages|info",
             "exintro": "1", "explaintext": "1", "exchars": "500", "piprop": "thumbnail", "pithumbsize": "800", "inprop": "url"])
         guard let p = ((r["query"] as? JSON)?["pages"] as? JSON)?.values.first as? JSON, let title = p["title"] as? String, let link = p["fullurl"] as? String else { return nil }
         let image = (p["thumbnail"] as? JSON)?["source"] as? String

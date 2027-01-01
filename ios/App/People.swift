@@ -98,6 +98,7 @@ struct MeView: View {
     @State private var face = UIImage(contentsOfFile: Media.url("me.jpg").path)
     @State private var born = Date()
     @State private var mine: [(file: String, about: String)] = []
+    @State private var about = ""
 
     var body: some View {
         Form {
@@ -109,6 +110,10 @@ struct MeView: View {
                     VStack { TextField("اسمك", text: b("name")).font(.title3.bold()); TextField("نبذة عنك", text: b("bio")) }
                 }
             }
+            Section {
+                TextEditor(text: $about).frame(minHeight: 130)
+                if HerNerve.previous != nil { Button("رجّع اللي قبل") { if let b = HerNerve.previous { chat.take(nerve: b); Home.shared.mine(b["his"] as? JSON ?? [:]); about = chat.aboutMe } }.font(.footnote) }
+            } header: { Text("معلوماتي") } footer: { Text("كل معلومة بسطر، عنك إنت: «بيشتغل مخزنجي»، «بيحب القهوة». بتعرفهم على طول، وما بينمسحوا مع المحادثة ولا مع أي زر مسح.") }
             Section {
                 ForEach(fields, id: \.key) { f in
                     HStack(spacing: 12) {
@@ -124,9 +129,9 @@ struct MeView: View {
             }
         }
         .navigationTitle("بروفايلي").navigationBarTitleDisplayMode(.inline)
-        .onAppear { mine = chat.hisPictures(); p = chat.profile; if let s = p["birthday"], let d = Self.day.date(from: s) { born = d } }
+        .onAppear { mine = chat.hisPictures(); about = chat.aboutMe; p = chat.profile; if let s = p["birthday"], let d = Self.day.date(from: s) { born = d } }
         .onDisappear {
-            chat.profile = p
+            chat.profile = p; if about != chat.aboutMe { chat.aboutMe = about }
             if let n = p["name"]?.trimmingCharacters(in: .whitespaces), !n.isEmpty { chat.know(name: n) }
         }
         .onChange(of: chosen) { _, item in
@@ -159,7 +164,7 @@ struct HouseView: View {
                     Button("وقّف", role: .destructive) { home.stop() }
                 } else if home.paired {
                     Button { home.update() } label: {
-                        HStack { VStack(alignment: .leading, spacing: 2) { Text("حدّث").font(.headline); Text(home.waiting.isEmpty ? (home.far ? "الكمبيوتر مش ظاهر هسا" : "كل إشي وصل") : "بيستناك: " + home.waiting.joined(separator: "، ")).font(.footnote).foregroundStyle(.secondary) }; Spacer(); Image(systemName: "arrow.down.circle.fill").font(.title2) }
+                        HStack { VStack(alignment: .leading, spacing: 2) { Text("حدّث").font(.headline); Text(home.waiting.isEmpty ? (home.preparing ? "الكمبيوتر عم يجهّز…" : home.far ? "الكمبيوتر مش ظاهر هسا" : "كل إشي وصل") : "بيستناك: " + home.waiting.joined(separator: "، ")).font(.footnote).foregroundStyle(.secondary) }; Spacer(); Image(systemName: "arrow.down.circle.fill").font(.title2) }
                     }
                     Button("ابعت نسخة احتياطية للكمبيوتر") { password = ""; asking = true }
                     Button("افصل عن الكمبيوتر", role: .destructive) { sure = true }

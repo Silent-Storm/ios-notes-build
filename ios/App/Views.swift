@@ -316,30 +316,37 @@ struct ChatView: View {
 
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && picture == nil }
 
+    @AppStorage("send.right") private var sendRight = true
     private var input: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            if sendRight { sendSide } else if recorder.began == nil { addSide }
             if recorder.began == nil {
-                Menu {
-                    Button { choosing = true } label: { Label("صورة من الألبوم", systemImage: "photo.on.rectangle") }
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) { Button { camera = true } label: { Label("الكاميرا", systemImage: "camera") } }
-                } label: { Image(systemName: "plus.circle.fill").font(.system(size: 30)).foregroundStyle(.secondary) }
-                    .accessibilityLabel("ابعت صورة").padding(.bottom, 2)
                 TextField("رسالة", text: $draft, axis: .vertical)
                     .lineLimit(1...5).focused($writing)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
             } else { recording }
-            if fixed { sendRecording } else if empty { microphone } else {
-                Button {
-                    if let p = picture { chat.send(picture: p, words: draft); picture = nil } else { chat.send(draft) }
-                    draft = ""; chat.draft = ""
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
-                    .accessibilityLabel("إرسال")
-                    .disabled(chat.testing)
-            }
+            if !sendRight { sendSide } else if recorder.began == nil { addSide }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+    private var addSide: some View {
+        Menu {
+            Button { choosing = true } label: { Label("صورة من الألبوم", systemImage: "photo.on.rectangle") }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) { Button { camera = true } label: { Label("الكاميرا", systemImage: "camera") } }
+        } label: { Image(systemName: "plus.circle.fill").font(.system(size: 30)).foregroundStyle(.secondary) }
+            .accessibilityLabel("ابعت صورة").padding(.bottom, 2)
+    }
+    @ViewBuilder private var sendSide: some View {
+        if fixed { sendRecording } else if empty { microphone } else {
+            Button {
+                if let p = picture { chat.send(picture: p, words: draft); picture = nil } else { chat.send(draft) }
+                draft = ""; chat.draft = ""
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
+                .accessibilityLabel("إرسال")
+                .disabled(chat.testing)
+        }
     }
 
     /// Held down it records; let go it sends; pulled aside it throws the recording out; pulled up it goes on by itself.
@@ -394,6 +401,7 @@ struct HintRow: View {
                 case .part(let group): Button("نزّله هسا (\(Device.gigabytes(UInt64(PartsStore.shared.size(group)))))") { PartsStore.shared.download(group); chat.hint = nil; files() }
                 case .again: Button("خليها تجرّب كمان مرة") { chat.hint = nil; chat.tryAgain() }
                 case .phone: Button("افتح إعدادات الآيفون") { if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }; chat.hint = nil }
+                case .news(let n): Button("حدّثه") { chat.learn(n); chat.hint = nil }
                 case .files: Button("افتح الملفات") { chat.hint = nil; files() }
                 case .none: EmptyView()
                 }
@@ -492,6 +500,8 @@ struct Bubble: View {
     let last: Bool
     let jump: (Int) -> Void
     @State private var signing = false
+    @State private var acting = false
+    @AppStorage("chat.size") private var size = 17.0
     @State private var anySign = ""
     @State private var pull: CGFloat = 0
     @State private var open: Sheet? = nil
@@ -549,13 +559,14 @@ struct Bubble: View {
         .background(message.mine ? Look.mine : Look.hers, in: RoundedRectangle(cornerRadius: 18))
         .shadow(color: .black.opacity(message.mine ? 0 : 0.06), radius: 1, y: 0.5)
         .overlay(alignment: message.mine ? .bottomTrailing : .bottomLeading) {
-            if let r = message.reaction { Text(r).font(.footnote).padding(4).background(.background, in: Circle()).offset(y: 12).transition(.scale) }
+            if let r = message.reaction { Text(r).font(.system(size: 21)).padding(5).background(.background, in: Circle()).shadow(color: .black.opacity(0.12), radius: 1).offset(y: 16).transition(.scale) }
         }
-        .padding(.bottom, message.reaction == nil ? 0 : 12)
+        .padding(.bottom, message.reaction == nil ? 0 : 17)
         .alert("أي إيموجي", isPresented: $signing) { TextField("😊", text: $anySign); Button("حطه") { if let c = anySign.first(where: { $0.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F } }) { chat.react(message, String(c)) }; anySign = "" }; Button("إلغاء", role: .cancel) { anySign = "" } }
         .accessibilityHint(message.reaction.map { "عليها \($0)" } ?? "")
         .onTapGesture(count: 2) { if !message.mine { chat.react(message, "❤️") } }
-        .contextMenu { menu }
+        .onLongPressGesture(minimumDuration: 0.28) { UIImpactFeedbackGenerator(style: .medium).impactOccurred(); acting = true }
+        .sheet(isPresented: $acting) { acts }
         .offset(x: pull)
         .overlay(alignment: .leading) {
             Image(systemName: "arrowshape.turn.up.left.fill").foregroundStyle(.secondary).opacity(min(1.0, Double(abs(pull)) / 50.0)).offset(x: -34)
@@ -610,7 +621,7 @@ struct Bubble: View {
             .background(Look.page.opacity(0.6)).clipShape(RoundedRectangle(cornerRadius: 13)).padding(.horizontal, -6).padding(.top, -2)
             if !message.text.isEmpty { Text(message.text) }
         default:
-            Text(message.text).textSelection(.disabled)
+            Text(message.text).font(.system(size: Self.onlySigns(message.text) ? size * 2.4 : size)).textSelection(.disabled)
         }
     }
 
@@ -618,13 +629,24 @@ struct Bubble: View {
         Thumbnail(file: file).frame(width: 230).clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
+    static func onlySigns(_ t: String) -> Bool { let c = t.filter { !$0.isWhitespace }; return !c.isEmpty && c.count <= 3 && c.allSatisfy { ch in ch.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F } } }
+    private var acts: some View {
+        VStack(spacing: 14) {
+            if !message.mine {
+                HStack(spacing: 4) {
+                    ForEach(["❤️", "😂", "😍", "😮", "😢", "👍"], id: \.self) { e in
+                        Button { chat.react(message, e); acting = false } label: { Text(e).font(.system(size: 36)).frame(maxWidth: .infinity, minHeight: 54).background(message.reaction == e ? Color.accentColor.opacity(0.2) : .clear, in: Circle()) }.accessibilityLabel("تفاعل \(e)")
+                    }
+                    Button { acting = false; Task { _ = await pause(0.4); signing = true } } label: { Image(systemName: "plus").font(.title2).frame(maxWidth: .infinity, minHeight: 54) }.accessibilityLabel("إيموجي ثاني")
+                }.padding(.horizontal, 10).background(Look.hers, in: Capsule()).padding(.horizontal, 12)
+            }
+            Text(message.short).font(.footnote).foregroundStyle(.secondary).lineLimit(2).padding(.horizontal, 20)
+            List { menu.simultaneousGesture(TapGesture().onEnded { Task { _ = await pause(0.1); acting = false } }) }.scrollContentBackground(.hidden)
+        }.padding(.top, 20).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+    }
+
     @ViewBuilder private var menu: some View {
         Button { chat.editing = nil; chat.replying = message } label: { Label("رد", systemImage: "arrowshape.turn.up.left") }
-        if !message.mine {
-            ControlGroup { ForEach(["❤️", "😂", "😍", "😢"], id: \.self) { e in Button(e) { chat.react(message, e) } } }
-            Button { signing = true } label: { Label("تفاعل ثاني", systemImage: "face.smiling") }
-            if let r = message.reaction { Button { chat.react(message, r) } label: { Label("شيل \(r)", systemImage: "xmark.circle") } }
-        }
         if message.mine, message.media == nil { Button { chat.replying = nil; chat.editing = message } label: { Label("تعديل", systemImage: "pencil") } }
         if !message.text.isEmpty { Button { UIPasteboard.general.string = message.text } label: { Label("نسخ", systemImage: "doc.on.doc") } }
         if message.media == "voice" { Button { note = message.text } label: { Label("اقرأ الكلام", systemImage: "text.alignright") } }
@@ -921,14 +943,17 @@ struct SettingsView: View {
     @State private var picked: URL?
     @State private var done: String?
     @State private var counted = ""
-    @AppStorage("awake") private var awake = false
+    @AppStorage("awake.mode") private var awake = Awake.mode
+    @AppStorage("awake.battery") private var least = 30
+    @AppStorage("send.right") private var sendRight = true
+    @AppStorage("chat.size") private var size = 17.0
     @AppStorage("lock") private var locked = true
     @AppStorage("lock.minutes") private var minutes = 1
     @AppStorage("notice.quiet") private var quiet = false
     @AppStorage("bigring") private var bigring = false
     @AppStorage("wall") private var wall = 5
 
-    private enum Confirm: String, Identifiable { case chat, everything, model; var id: String { rawValue } }
+    private enum Confirm: String, Identifiable { case chat, memories, album, everything, model; var id: String { rawValue } }
     private enum PasswordFor: String, Identifiable { case export, restore; var id: String { rawValue } }
 
     var body: some View {
@@ -952,10 +977,13 @@ struct SettingsView: View {
                             if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
                         }
                     }
-                    Toggle("خلّيها صاحية بالخلفية", isOn: $awake)
-                    if awake { Toggle("اتصالها يرن بشاشة كاملة (تجربة)", isOn: $bigring) }
+                    Picker("صاحية بالخلفية", selection: $awake) { Text("لا").tag("off"); Text("عالشاحن بس").tag("charging"); Text("دايماً").tag("always") }
+                    if awake != "off" { Stepper("بتوقف تحت \(least)%", value: $least, in: 10...80, step: 10) }
+                    if awake != "off" { Toggle("اتصالها يرن بشاشة كاملة (تجربة)", isOn: $bigring) }
+                    Toggle("زر الإرسال عاليمين", isOn: $sendRight)
+                    VStack(alignment: .leading) { Text("حجم الكتابة").font(.system(size: size)); Slider(value: $size, in: 14...26, step: 1) }
                     Picker("خلفية المحادثة", selection: $wall) { ForEach(Wall.names.indices, id: \.self) { Text(Wall.names[$0]).tag($0) } }
-                } header: { Text("المراسلة") } footer: { Text("صاحية: بتكتبلك وبتتصل وإنت برا التطبيق. بتاخذ بطارية، وبتوقف لحالها تحت 30% أو لما يسخن التلفون، وإذا سكّرت التطبيق بالسحب.") }
+                } header: { Text("المراسلة") } footer: { Text("رسائلها الجاي بتكتبها وإنتو بتحكوا وبتوصلك حتى والتطبيق مسكّر. «صاحية» بتخليها تكتب جديد بعدها كمان، وبتاخذ بطارية، وبتوقف لحالها لما يسخن التلفون أو إذا سكّرت التطبيق بالسحب.") }
                 Section {
                     Toggle("قفل بالوجه", isOn: $locked)
                     if locked {
@@ -964,7 +992,9 @@ struct SettingsView: View {
                     }
                     Toggle("الإشعار بدون نص الرسالة", isOn: $quiet)
                     Button("امسح المحادثة", role: .destructive) { confirm = .chat }
-                    Button("امسح كل إشي بتعرفه عني", role: .destructive) { confirm = .everything }
+                    Button("امسح ذكرياتها عني", role: .destructive) { confirm = .memories }
+                    Button("امسح ألبومها من التلفون", role: .destructive) { confirm = .album }
+                    Button("امسح كل إشي", role: .destructive) { confirm = .everything }
                 } header: { Text("الخصوصية") } footer: { Text("كل بياناتك على هالجهاز بس. صوركم وتسجيلاتكم صارت جوا التطبيق ورا القفل، ومش بتطبيق «الملفات».") }
                 Section {
                     Button("اعمل نسخة احتياطية") { password = ""; asking = .export }
@@ -983,6 +1013,8 @@ struct SettingsView: View {
                 Button("امسح", role: .destructive) {
                     switch what {
                     case .chat: chat.clearChat()
+                    case .memories: chat.clearMemories()
+                    case .album: chat.clearAlbum()
                     case .everything: chat.wipe()
                     case .model: Task { await chat.close(); store.delete(); dismiss() }
                     }
@@ -1020,7 +1052,9 @@ struct SettingsView: View {
     private var question: String {
         switch confirm {
         case .chat: return "بتنمسح كل الرسائل. الذكريات بتضل."
-        case .everything: return "بتنمسح الرسائل والذكريات والإعدادات نهائيًا. إذا ما عندك نسخة احتياطية ما بترجع."
+        case .memories: return "بتنمسح الأشياء اللي حفظتها من الحكي. المحادثة وألبومها ومعلوماتك بيضلوا."
+        case .album: return "بتنمسح صورها من التلفون بس. على الكمبيوتر بتضل، وبترجع لما تكبس «حدّث»."
+        case .everything: return "بتنمسح الرسائل والذكريات والألبوم والإعدادات. إذا ما عندك نسخة احتياطية ما بترجع. مين هي ومين إنت (الأعصاب) بيضلوا."
         default: return "بينمسح ملف عقلها بس، ولازم تنزّله من جديد عشان ترجع تحكي. المحادثة والذكريات والصور بيضلوا."
         }
     }
