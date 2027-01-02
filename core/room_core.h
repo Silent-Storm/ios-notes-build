@@ -61,6 +61,7 @@ void           room_pace(room_engine * e, int32_t pace);
 void           room_touched(room_engine * e); // he is at the screen just now; side work waits where it is. Safe from any thread
 void           room_enough(room_engine * e); // ends the current answer here and keeps the conversation; safe from any thread
 void           room_set_heat(room_engine * e, float temperature); // how freely the next answers pick their words
+void           room_set_again(room_engine * e, float weight); // 0 lets her say the same words again, 0.5 is the usual
 void           room_reset(room_engine * e);  // forget the conversation
 void           room_set_system(room_engine * e, const char * system_prompt); // cheap when unchanged
 // Replaces the built-in sample exchanges. n = 0 brings them back. Cheap when unchanged.

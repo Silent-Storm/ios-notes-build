@@ -251,7 +251,7 @@ final class ChatModel: ObservableObject {
         guard let page = try? await mind.quietly("page", ask), !Task.isCancelled, page["waiting"] as? Bool == true, let text = page["text"] as? String else { return nil }
         var last: Words = ([], [], [], [], page["plain"] as? String ?? "", page["wants"] as? String ?? "", ROOM_OK)
         for turn in 0..<4 {
-            let r = await (brain ?? engine).page(text, special: page["special"] as? Bool ?? false, stops: page["stops"] as? [String] ?? [], heat: 0.7 + Float(turn) * 0.1, limit: Int32(page["limit"] as? Int ?? 260))
+            let r = await (brain ?? engine).page(text, special: page["special"] as? Bool ?? false, stops: page["stops"] as? [String] ?? [], heat: Float(page["heat"] as? Double ?? 0.7) + Float(turn) * 0.1, limit: Int32(page["limit"] as? Int ?? 260), again: Float(page["again"] as? Double ?? 0.5))
             guard !Task.isCancelled, r.stats.status != ROOM_CANCELLED else { return nil }
             speed = r.stats.raw; last.status = r.stats.status
             guard r.stats.status == ROOM_OK || r.stats.status == ROOM_TRUNCATED, let done = try? mind.call("page_done", ["raw": own, "text": r.text]) else { return last }
@@ -511,6 +511,10 @@ final class ChatModel: ObservableObject {
         let head = line.split(separator: " ").first.map(String.init) ?? ""; if ["ساكن", "عمره"].contains(head) { lines.removeAll { $0.hasPrefix(head) } }
         lines.append(line); his["lines"] = lines; n["his"] = his; take(nerve: n); Home.shared.mine(his)
     }
+    /// What stood before her when she wrote this one, word for word.
+    func sheet(of id: Int) -> String { (try? mind.call("page_of", ["id": id]))?["text"] as? String ?? "" }
+    /// How his lines are understood: each thing by its name, and what stays in his own words.
+    var myThings: [(name: String, value: String)] { let h = (try? mind.call("halves"))?["his"] as? JSON ?? [:]; return (h["facts"] as? [JSON] ?? []).map { ($0["name"] as? String ?? "", $0["value"] as? String ?? "") } + (h["rest"] as? [String] ?? []).map { ("بكلامك", $0) } }
     var aboutMe: String { get { ((nerve["his"] as? JSON)?["lines"] as? [String] ?? []).joined(separator: "\n") } set {
         var n = nerve, his = n["his"] as? JSON ?? [:]; his["lines"] = newValue.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }; n["his"] = his; take(nerve: n); Home.shared.mine(his) } }
     func clearMemories() { stopWork(); change("clear_memories", [:]); refresh() }

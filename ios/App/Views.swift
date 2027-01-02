@@ -522,6 +522,7 @@ struct Bubble: View {
     @State private var pull: CGFloat = 0
     @State private var open: Sheet? = nil
     @State private var note: String? = nil
+    @State private var paper: String? = nil
 
     private enum Sheet: Identifiable { case photo(String), words([Message]), web(URL); var id: String { switch self { case .photo(let f): return f; case .web(let u): return u.absoluteString; case .words: return "words" } } }
 
@@ -538,6 +539,13 @@ struct Bubble: View {
             }
         }
         .alert(Persona.name, isPresented: Binding(get: { note != nil }, set: { if !$0 { note = nil } })) { Button("تمام") {} } message: { Text(note ?? "") }
+        .sheet(isPresented: Binding(get: { paper != nil }, set: { if !$0 { paper = nil } })) {
+            NavigationStack {
+                ScrollView { Text(paper ?? "").textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding() }
+                    .navigationTitle("شو كان قدامها").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("تمام") { paper = nil } }
+            }
+        }
     }
 
     private var callLine: some View {
@@ -667,6 +675,7 @@ struct Bubble: View {
         if !message.text.isEmpty { Button { UIPasteboard.general.string = message.text } label: { Label("نسخ", systemImage: "doc.on.doc") } }
         if message.media == "voice" { Button { note = message.text } label: { Label("اقرأ الكلام", systemImage: "text.alignright") } }
         if let before = message.before { Button { note = before } label: { Label("قبل التعديل", systemImage: "clock.arrow.circlepath") } }
+        if !message.mine { Button { let s = chat.sheet(of: message.id); paper = s.isEmpty ? "هاي رسالة قديمة، ورقتها مش محفوظة." : s } label: { Label("شو كان قدامها؟", systemImage: "doc.text.magnifyingglass") } }
         if let file = message.file {
             if message.media != "voice" {
                 Button { Task { do { try await Media.saveToPhotos(file); note = "انحفظت بالصور." } catch { note = error.localizedDescription } } } label: { Label("احفظها بالصور", systemImage: "square.and.arrow.down") }

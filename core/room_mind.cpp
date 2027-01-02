@@ -1,3 +1,4 @@
+#include "room_cards.h"
 #include "room_mind.h"
 #include "room_words.h"
 #include "room_loans.h"
@@ -445,7 +446,8 @@ struct room_mind {
                  " hers INTEGER NOT NULL DEFAULT 0, src INTEGER, made INTEGER NOT NULL, asked_hour INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'open')",
                  // Statuses, hers and his: gone after a day.
                  "CREATE TABLE IF NOT EXISTS status(id INTEGER PRIMARY KEY AUTOINCREMENT, mine INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, file TEXT, extra TEXT, why TEXT, at INTEGER NOT NULL, gone INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0, said INTEGER NOT NULL DEFAULT 0)",
-                 "CREATE TABLE IF NOT EXISTS taste(name TEXT PRIMARY KEY, score REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0)"}) run(q);
+                 "CREATE TABLE IF NOT EXISTS taste(name TEXT PRIMARY KEY, score REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0)",
+                 "CREATE TABLE IF NOT EXISTS page_log(id INTEGER PRIMARY KEY, text TEXT NOT NULL)"}) run(q);
         { bool wear_ = false; for (auto & c : run("PRAGMA table_info(album)")) wear_ |= c["name"] == "wear"; if (!wear_) run("ALTER TABLE album ADD COLUMN wear TEXT"); }
         // Added in 0.4. media: voice, photo, link, call. file: name inside the media folder. extra: details as JSON.
         std::set<string> have;
@@ -2592,8 +2594,10 @@ struct room_mind {
                 run("INSERT INTO message(mine,text,at,kind,note,reply_to,media,file,extra) VALUES(?,?,?,?,?,?,?,?,?)",
                     {p.value("mine", false), p.at("text"), p.at("at"), q.value("kind", "chat"), opt("note"), opt("reply_to"), opt("media"), opt("file"), p.contains("extra") ? json(p["extra"].dump()) : json(nullptr)});
                 ids.push_back(last_id());
+                if (!p.value("mine", false) && !page_shown.empty() && q.value("kind", "chat") != "later") run("INSERT OR REPLACE INTO page_log VALUES(?,?)", {ids.back(), page_shown});
                 if (opt("note") == "mind" && q.value("kind", "chat") != "later") asked_about_it();
             }
+            page_shown.clear(); run("DELETE FROM page_log WHERE id NOT IN(SELECT id FROM page_log ORDER BY id DESC LIMIT 60)"); run("DELETE FROM page_log WHERE id NOT IN(SELECT id FROM message)");
             json planned = json::array();
             if (q.value("kind", "chat") == "chat") for (auto & p : q.at("parts")) if (!p.value("mine", false)) {
                 for (auto & x : catch_promise(p.at("text"))) planned.push_back(x);
@@ -2692,6 +2696,8 @@ struct room_mind {
         if (cmd == "curious_done") return curious_done(q.at("query"), q.value("found", json::object()));
         if (cmd == "page") return raw_page(q);
         if (cmd == "page_done") return raw_done(q);
+        if (cmd == "page_of") { auto r = run("SELECT text FROM page_log WHERE id=?", {q.at("id")}); return {{"text", r.empty() ? json("") : r[0]["text"]}}; }
+        if (cmd == "halves") { json o; for (auto k : {"hers", "his"}) { const half h = half_of(nerve(k)); json f = json::array(); for (auto & x : h.facts) f.push_back({{"name", cards::shown(x.key, string(k) == "hers")}, {"value", x.value}}); o[k] = {{"facts", f}, {"rest", h.rest}}; } return o; }
         if (cmd == "fresh_page") { run("DELETE FROM setting WHERE key='page_from'"); if (q.value("brain", false)) set("old_from", run("SELECT coalesce(max(id),0)+1 i FROM message")[0]["i"]); return json::object(); } // her own brain does not learn its manner from the lines of the one before it; what was said is still found when it fits
         if (cmd == "pic_pick") { // the ready picture that fits the words best, else the oldest one
             const auto want = stems(q.value("text", "")); json best = nullptr; double top = -1;
@@ -2744,7 +2750,7 @@ struct room_mind {
         if (cmd == "month_apply") return month_apply(q);
         if (cmd == "month_undo") return month_undo(q.at("month"));
         if (cmd == "recap_drop") { run("DELETE FROM recap WHERE id=?", {q.at("id")}); return json::object(); }
-        if (cmd == "clear_chat") { run("DELETE FROM message"); run("DELETE FROM bin"); run("UPDATE plan SET src=NULL"); run("DELETE FROM setting WHERE key IN('plan_note','ask_hour','heart','heart_upto','situation','talk_from','call_from','react_note','edit_note','last_search','gone')"); feel("عادي"); return sync_plans(); }
+        if (cmd == "clear_chat") { run("DELETE FROM message"); run("DELETE FROM page_log"); run("DELETE FROM bin"); run("UPDATE plan SET src=NULL"); run("DELETE FROM setting WHERE key IN('plan_note','ask_hour','heart','heart_upto','situation','talk_from','call_from','react_note','edit_note','last_search','gone')"); feel("عادي"); return sync_plans(); }
         if (cmd == "plans") return {{"plans", run("SELECT id, what, doing, wake, at, timed, soft FROM plan WHERE state='open' AND hers=0 AND (at IS NULL OR at>?) ORDER BY at IS NULL, at", {now - 43200})}};
         if (cmd == "plan_drop") { const json gone = unplan(q.at("id")); run("DELETE FROM plan WHERE id=?", {q["id"]}); return {{"dropped", gone}}; }
         if (cmd == "plans_sync") return sync_plans();
@@ -2823,7 +2829,7 @@ struct room_mind {
             return {{"messages", b["messages"].size()}, {"memories", b["memories"].size()}};
         }
         if (cmd == "wipe") {
-            for (auto t : {"message", "memory", "taste", "life", "album", "plan", "status", "recap", "bin"}) run(string("DELETE FROM ") + t);
+            for (auto t : {"message", "memory", "taste", "life", "album", "plan", "status", "recap", "bin", "page_log"}) run(string("DELETE FROM ") + t);
             run("DELETE FROM setting WHERE key NOT IN('tune','trial','nerve','world')"); // the update file is about her, not about him
             fill_taste();
             run("PRAGMA wal_checkpoint(TRUNCATE)");

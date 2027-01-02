@@ -18,6 +18,7 @@ type Half struct {
 	Birth string   `json:"birth,omitempty"`
 	City  string   `json:"city,omitempty"`
 	Lines []string `json:"lines"`
+	Cards []Fact   `json:"cards,omitempty"` // named by his own hand; they win over what is cut from the lines
 }
 type Hour struct {
 	Days []int  `json:"days"`
@@ -37,6 +38,7 @@ type Nerve struct {
 	Bond  Half   `json:"bond"`
 	Day   []Hour `json:"day"`
 	Sites []Site `json:"news_sites"`
+	Ctl   M      `json:"control,omitempty"` // what stands before her, and how freely she picks
 }
 
 func cleanLines(l []string) []string {
@@ -127,7 +129,9 @@ func nerveDoubts(n *Nerve) []string {
 
 // A site as he writes it, or the address of its news file when that is what it has.
 type feed struct {
-	Items   []struct{ Title, Link string } `xml:"channel>item"`
+	Items []struct {
+		Title []string `xml:"title"`
+	} `xml:"channel>item"`
 	Entries []struct {
 		Title string `xml:"title"`
 		Link  struct {
@@ -155,14 +159,20 @@ func lookWeb(u string) ([]byte, error) {
 }
 func titles(b []byte) []string {
 	var f feed
-	d := xml.NewDecoder(strings.NewReader(string(b)))
+	d := xml.NewDecoder(strings.NewReader(strings.TrimLeft(string(b), "\ufeff \r\n\t")))
 	d.Strict = false
+	d.Entity = xml.HTMLEntity
 	d.CharsetReader = func(_ string, r io.Reader) (io.Reader, error) { return r, nil }
 	d.Decode(&f)
 	o := []string{}
 	for _, x := range f.Items {
-		if t := strings.TrimSpace(x.Title); len(o) < 5 && t != "" {
-			o = append(o, t)
+		for _, w := range x.Title { // a picture in the same item may have a title of its own
+			if t := strings.TrimSpace(w); t != "" {
+				if len(o) < 5 {
+					o = append(o, t)
+				}
+				break
+			}
 		}
 	}
 	for _, x := range f.Entries {
@@ -245,6 +255,10 @@ func init() {
 			if n.Sites == nil {
 				n.Sites = []Site{}
 			}
+			n.Hers.Cards, n.His.Cards = cleanFacts(n.Hers.Cards), cleanFacts(n.His.Cards)
+			if yes(q, "look") { // only to see how it is understood
+				return M{"hers": factsView(&n.Hers, true), "his": factsView(&n.His, false)}, nil
+			}
 			keepNerve(n)
 		}
 		if yes(q, "back") && st.NerveBefore != nil {
@@ -252,7 +266,7 @@ func init() {
 			save()
 		}
 		n := nerveForPhone()
-		return M{"nerve": n, "before": st.NerveBefore != nil, "doubts": nerveDoubts(n)}, nil
+		return M{"nerve": n, "before": st.NerveBefore != nil, "doubts": nerveDoubts(n), "hers": factsView(&n.Hers, true), "his": factsView(&n.His, false)}, nil
 	}
 	acts["site_try"] = func(q M, r *http.Request) (any, error) {
 		u, t, err := findFeed(str(q, "url"))

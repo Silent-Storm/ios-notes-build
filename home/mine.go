@@ -274,12 +274,16 @@ func init() {
 		mu.Lock()
 		defer mu.Unlock()
 		id, t := "m"+regexp.MustCompile(`[^\w]`).ReplaceAllString(str(q, "maker"), ""), swapAll(str(q, "text"))
+		if yes(q, "add") { // into the one book, only the talks that are not in it
+			b, n, err := intoOne(t)
+			if err != nil {
+				return nil, err
+			}
+			return M{"book": b, "added": n}, nil
+		}
 		b := st.Books[id]
-		if b == nil {
-			b = newBook(str(q, "title"), t)
-			delete(st.Books, b.ID)
-			b.ID = id
-			st.Books[id] = b
+		if b == nil || b.Moved {
+			return M{}, nil
 		} else {
 			if b.Ready {
 				return nil, say("هالكتاب صادر. رجّعه «مش جاهز» إذا بدك تزيد عليه.")

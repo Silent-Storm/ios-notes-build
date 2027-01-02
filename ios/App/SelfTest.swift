@@ -135,7 +135,7 @@ enum SelfTest {
             let parts = w["parts"] as? [JSON] ?? []; for x in parts { _ = try Mind.shared.call("said", ["parts": [x], "kind": "later"]) }
             let gone = try Mind.shared.call("heard", ["text": "رجعت"])["dropped"] as? [Any] ?? []
             let who = try Mind.shared.call("nerves")["who"] as? String ?? ""
-            check("expectation", parts.count == 2 && gone.count == 2 && who.contains("بيحب الشاي") && who.contains("عمرها"), "\(parts.count) \(gone.count)")
+            check("expectation", parts.count == 2 && gone.count == 2 && who.contains("بيحب الشاي") && who.contains("عمري") && ChatModel.shared.myThings.contains { $0.value == "الشاي" }, "\(parts.count) \(gone.count)")
         } catch { check("expectation", false, error.localizedDescription) }
         let sky = await Sky.weather("حيفا"), feed = await Sky.news(about: "الطقس"); check("sky", sky?["sky"] != nil && sky?["lat"] != nil, "\(sky ?? [:])"); check("news", !feed.isEmpty, "\(feed.count)")
         check("topic", Finder.topic("ابحثيلي عن محل كوتشوك") == "محل كوتشوك")

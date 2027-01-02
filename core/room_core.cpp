@@ -118,6 +118,7 @@ struct room_engine {
         primed = false; behind.clear(); side.clear(); paged.clear();
     }
     void forget_side() { if (side.empty()) return; side.clear(); if (!llama_memory_seq_rm(llama_get_memory(ctx), 1, -1, -1)) wipe(); }
+    std::atomic<float> again{0.5f}; // how far she keeps from the words she has just used
     room_status tell(int fed, const char * grammar, float temperature, int32_t max_tokens, room_piece_cb cb, void * user);
     // 0 ok, 1 cancelled, 2 failed
     int feed(const std::vector<llama_token> & t) {
@@ -154,7 +155,7 @@ room_options room_default_options(void) {
 
 static llama_sampler * make_chain(room_engine * e, float temperature) {
     llama_sampler * c = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(c, llama_sampler_init_penalties(llama_vocab_n_tokens(e->vocab), 128, 1.0f, 0.0f, 0.5f));
+    llama_sampler_chain_add(c, llama_sampler_init_penalties(llama_vocab_n_tokens(e->vocab), 128, 1.0f, 0.0f, e->again));
     llama_sampler_chain_add(c, llama_sampler_init_top_k(40));
     llama_sampler_chain_add(c, llama_sampler_init_top_p(0.9f, 1));
     llama_sampler_chain_add(c, llama_sampler_init_temp(temperature));
@@ -163,6 +164,7 @@ static llama_sampler * make_chain(room_engine * e, float temperature) {
 }
 
 void room_pace(room_engine * e, int32_t pace) { if (e) e->pace = pace; }
+void room_set_again(room_engine * e, float weight) { if (e) e->again = weight < 0 ? 0 : weight > 1.5f ? 1.5f : weight; }
 void room_touched(room_engine * e) { if (e) e->touched = room_engine::clock_ms(); }
 
 void room_set_heat(room_engine * e, float temperature) {

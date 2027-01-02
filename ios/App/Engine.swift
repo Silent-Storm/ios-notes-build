@@ -38,13 +38,13 @@ final class Engine: @unchecked Sendable {
     }
 
     /// Goes on with the page. What was read of it before is not read again.
-    func page(_ text: String, special: Bool, stops: [String], heat: Float, limit: Int32, pace: Int32 = 0, onPiece: (@Sendable (String) -> Void)? = nil) async -> (stats: ReplyStats, text: String) {
+    func page(_ text: String, special: Bool, stops: [String], heat: Float, limit: Int32, again: Float = 0.5, pace: Int32 = 0, onPiece: (@Sendable (String) -> Void)? = nil) async -> (stats: ReplyStats, text: String) {
         await withCheckedContinuation { (done: CheckedContinuation<(stats: ReplyStats, text: String), Never>) in
             queue.async {
                 var stats = room_stats(), out = ""
                 guard let handle = self.handle else { done.resume(returning: (ReplyStats(status: ROOM_ERROR, raw: stats), "")); return }
                 let box = Unmanaged.passRetained(PieceBox { out += $0; onPiece?($0) })
-                room_pace(handle, pace); let job = Freeze.begins(["رد", "قراءة قبل الرد", "تفكير لبعدين"][Int(min(pace, 2))])
+                room_pace(handle, pace); room_set_again(handle, again); let job = Freeze.begins(["رد", "قراءة قبل الرد", "تفكير لبعدين"][Int(min(pace, 2))])
                 let status = room_page(handle, text, special, stops.joined(separator: "\u{1f}"), heat, limit, Self.forward, box.toOpaque(), &stats)
                 box.release(); Freeze.ends(job, "قرأت \(stats.prompt_tokens) كتبت \(stats.reply_tokens) من \(stats.context_used)")
                 done.resume(returning: (ReplyStats(status: status, raw: stats), out))

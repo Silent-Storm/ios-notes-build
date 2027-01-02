@@ -22,28 +22,44 @@
     static string line_of(const string & head, const string & body) { return body.empty() ? "" : "# " + head + body + "\n"; }
     json nerve(const char * k) { const json n = setting("nerve", json::object()); return n.contains(k) ? n[k] : json(nullptr); }
     // 1, his half and hers: who they are. Standing at the top, and it wins over anything said before.
+    bool on(const char * k, bool otherwise = true) { const json c = nerve("control"); return c.is_object() && c.contains(k) && c[k].is_boolean() ? c[k].get<bool>() : otherwise; }
+    double dial(const char * k, double otherwise, double lo, double hi) { const json c = nerve("control"); return c.is_object() && c.contains(k) && c[k].is_number() ? std::min(hi, std::max(lo, c[k].get<double>())) : otherwise; }
+    struct half { vector<cards::card> facts; vector<string> rest; };
+    // What is known of one of them: what he named by hand, then what stands clearly in his lines. The rest keeps his words.
+    half half_of(const json & h) {
+        half o; if (!h.is_object()) return o; std::set<string> done, mine;
+        for (auto & c : h.value("cards", json::array())) { const string k = c.value("key", ""), v = trim(calm(c.value("value", ""))); if (!c.value("from", "").empty()) done.insert(c["from"]); if (k.empty()) continue; mine.insert(k); if (!v.empty()) o.facts.push_back({k, v}); }
+        for (auto & l : h.value("lines", json::array())) { if (!l.is_string() || done.count(l)) continue; const auto c = cards::split(calm(l)); for (auto & x : c.cards) if (!mine.count(x.key)) cards::add(o.facts, x); if (!c.rest.empty()) o.rest.push_back(c.rest); }
+        return o;
+    }
+    // Each thing has an owner. Of herself she reads in her own voice, of him as of him, and what he tells about himself stands in quotes, so it is never taken for hers.
     string nerve_who() {
-        const auto c = local(now, off); const json h = nerve("hers"), i = nerve("his"); const json p = setting("profile_his", json::object()); string a, b;
-        if (h.is_object()) { const int y = years_since(h.value("birth", ""), c); a = " اسمها " + her_name + "." + (y > 0 ? " عمرها " + std::to_string(y) + " سنة." : "") + sentence(h.value("city", "").empty() ? "" : "ساكنة ب" + h.value("city", "")); for (auto & x : h.value("lines", json::array())) a += sentence(x); }
-        string name = i.is_object() ? i.value("name", "") : ""; if (name.empty()) name = p.value("name", ""); if (!trim(name).empty()) b += " اسمه " + trim(calm(name)) + ".";
-        if (i.is_object()) { const int y = years_since(i.value("birth", ""), c); if (y > 0) b += " عمره " + std::to_string(y) + " سنة."; for (auto & x : i.value("lines", json::array())) b += sentence(x); }
-        string known = known_line(); if (!trim(name).empty()) for (const string & x : {" اسمه " + trim(name) + "."}) for (size_t at; (at = known.find(x)) != string::npos;) known.erase(at, x.size());
-        const json w = nerve("bond"); string t; if (w.is_object()) for (auto & x : w.value("lines", json::array())) t += sentence(x);
-        return line_of("هي:", a) + line_of("هو:", b + known) + line_of("بيناتهم:", t);
+        const auto c = local(now, off); const json h = nerve("hers"), i = nerve("his"); string a, b, more;
+        auto tell = [&](const json & n, bool hers, string & to, const char * tag) {
+            const half x = half_of(n); const int y = n.is_object() ? years_since(n.value("birth", ""), c) : -1; const string city = n.is_object() ? trim(n.value("city", "")) : "";
+            if (y > 0) to += string(hers ? " عمري " : " عمره ") + std::to_string(y) + " سنة."; if (!city.empty()) to += sentence(string(hers ? "ساكنة ب" : "ساكن ب") + city);
+            for (auto & f : x.facts) { if (f.key == "اسم" || (f.key == "عمر" && y > 0) || (f.key == "مدينة" && !city.empty())) continue; to += sentence(cards::said(f, hers)); }
+            string q; for (auto & r : x.rest) q += " «" + trim(sentence(r)) + "»"; for (size_t at; (at = q.find(".»")) != string::npos;) q.erase(at, 1); more += line_of(tag, q);
+        };
+        if (on("hers")) { if (h.is_object()) a = " اسمي " + her_name + "."; tell(h, true, a, "وعنها:"); }
+        if (on("his")) { string name = i.is_object() ? i.value("name", "") : ""; if (name.empty()) for (auto & f : half_of(i).facts) if (f.key == "اسم") name = f.value; if (name.empty()) name = setting("profile_his", json::object()).value("name", ""); if (!trim(name).empty()) b = " اسمه " + trim(calm(name)) + "."; tell(i, false, b, "هو بيحكي عن حاله:");
+            string known = known_line(); if (!trim(name).empty()) { const string x = " اسمه " + trim(name) + "."; for (size_t at; (at = known.find(x)) != string::npos;) known.erase(at, x.size()); } b += known; }
+        const json w = nerve("bond"); string t; if (on("bond") && w.is_object()) for (auto & x : w.value("lines", json::array())) t += sentence(x);
+        return line_of("هي:", a) + line_of("هو:", b) + more + line_of("بيناتهم:", t);
     }
     // 2: the day, the hour, the sky over each of them.
     string nerve_when() {
         const auto c = local(now, off); string o = "# هسا " + string(weekday(c.wday)) + " " + part_at(now) + "، " + std::to_string(c.day) + " " + month_name(c.month) + " " + std::to_string(c.year) + "، الساعة " + human_time(c) + ". مبارح " + weekday((c.wday + 6) % 7) + " وبكرا " + weekday((c.wday + 1) % 7) + ".";
         if (const string x = occasion(c); !x.empty()) o += " اليوم " + x + ".";
         const json w = setting("world", json::object()); string sky; auto one = [&](const char * k, const char * who) { if (!w.contains(k) || now - w[k].value("at", 0LL) > 6 * 3600) return string(); const json & x = w[k]; string s = string(who) + " ب" + x.value("city", "") + " " + x.value("sky", "") + (x.contains("temp") ? " " + std::to_string((int) lround(x["temp"].get<double>())) + " درجة" : ""); if (const string n = x.value("next", ""); !n.empty()) s += "، وبكرا " + n; return s; };
-        const string a = one("his", "عنده"), b = one("hers", "عندها"); if (!a.empty() || !b.empty()) o += " الجو " + a + (a.empty() || b.empty() ? "" : "، ") + b + ".";
+        const string a = one("his", "عنده"), b = one("hers", "عندها"); if (on("sky") && (!a.empty() || !b.empty())) o += " الجو " + a + (a.empty() || b.empty() ? "" : "، ") + b + ".";
         return o + "\n";
     }
     // 9 and 8: where her week puts her now, and what she feels.
     string nerve_day() {
         const auto c = local(now, off); const int m = c.hour * 60 + c.minute; string o; const json d = nerve("day");
-        if (d.is_array()) for (auto & x : d) { bool on = x.value("days", json::array()).empty(); for (auto & k : x.value("days", json::array())) on |= k == c.wday; const int f = x.value("from", 0), t = x.value("to", 1440); if (on && (f <= t ? m >= f && m < t : m >= f || m < t)) { o = sentence(x.value("what", "")); break; } }
-        const json mood_ = setting("mood", nullptr); const string f = mood_.is_object() ? mood_.value("feeling", mood_.value("name", "")) : mood_.is_string() ? mood_.get<string>() : ""; if (!f.empty() && f != "عادي") o += " حاسة حالها " + f + ".";
+        if (on("day") && d.is_array()) for (auto & x : d) { bool on = x.value("days", json::array()).empty(); for (auto & k : x.value("days", json::array())) on |= k == c.wday; const int f = x.value("from", 0), t = x.value("to", 1440); if (on && (f <= t ? m >= f && m < t : m >= f || m < t)) { o = sentence(x.value("what", "")); break; } }
+        const json mood_ = setting("mood", nullptr); const string f = mood_.is_object() ? mood_.value("feeling", mood_.value("name", "")) : mood_.is_string() ? mood_.get<string>() : ""; if (on("feel", false) && !f.empty() && f != "عادي") o += " حاسة حالها " + f + ".";
         return line_of("هي هسا:", o);
     }
     // 10 and 11: what he said about a day that is today, tomorrow or just gone. She sees it; what she does with it is hers.
@@ -62,7 +78,7 @@
     }
     // 5: one thing that happened today and she has not read twice.
     string nerve_world() { const json x = setting("news", nullptr); if (!x.is_object() || now - x.value("at", 0LL) > 10 * 3600) return ""; return line_of("قرأت بالأخبار:", sentence(cut(x.value("text", ""), 170))); }
-    string nerve_now(const string & said) { return nerve_when() + nerve_day() + nerve_waiting() + nerve_told(page_from(false)) + nerve_that_day(said, page_from(false)) + nerve_eye(said) + nerve_world(); }
+    string nerve_now(const string & said) { return (on("time") ? nerve_when() : "") + nerve_day() + (on("plans") ? nerve_waiting() : "") + (on("asked") ? nerve_told(page_from(false)) + nerve_that_day(said, page_from(false)) : "") + (on("pics") ? nerve_eye(said) : "") + (on("news") ? nerve_world() : ""); }
 
     // 11: what she expects. The page goes on by itself: she writes when, and what she would say then. The hour is hers; this only reads it.
     // "بعد ساعتين" "المسا" "بكرا الصبح" "الجمعة الظهر" "الساعة تسعة ونص" -> a moment after `from`, or -1.
@@ -138,7 +154,7 @@
         for (auto x : {"وال", "بال", "ال", "بت", "بي", "بن", "ب", "و"}) if (p.rfind(x, 0) == 0 && decode(p).size() > decode(x).size() + 2) { p = p.substr(strlen(x)); break; }
         auto v = decode(p); if (v.size() > 3 && (v[0] == 0x62A || v[0] == 0x64A) && v[1] != 0x627) v.erase(v.begin()); while (v.size() > 3 && (v.back() == 0x64A || v.back() == 0x643 || v.back() == 0x647 || v.back() == 0x627)) v.pop_back(); return encode(v); }
     string nerve_light(const string & said) {
-        if (trim(said).empty() || words(said).size() > 14) return ""; const auto c = local(now, off); const json h = nerve("hers"), i = nerve("his"); const json w = setting("world", json::object()); string o; int n = 0;
+        if (!on("light", false) || trim(said).empty() || words(said).size() > 14) return ""; const auto c = local(now, off); const json h = nerve("hers"), i = nerve("his"); const json w = setting("world", json::object()); string o; int n = 0;
         auto put = [&](const string & t) { if (!t.empty() && n < 3 && o.find(t) == string::npos) { o += string(n++ ? ". " : "") + t; } };
         const bool her_ = to_her(said), me = says(said, {"انا", "اسمي", "عمري", "شغلي", "بيتي", "عني", "بشتغل", "بحب", "بكره", "عندي", "ساكن"}), ask = said.find("؟") != string::npos || says(said, {"شو", "مين", "وين", "كم", "قديش", "ايمتي", "كيف", "ليش", "بتعرفي", "بتتذكري", "اي", "باي", "احنا", "متذكره", "ناسيه", "عندك", "الجو", "بتحبي", "بتكرهي"}); if (!ask) return "";
         const int hy = h.is_object() ? years_since(h.value("birth", ""), c) : -1, iy = i.is_object() ? years_since(i.value("birth", ""), c) : -1; string name = i.is_object() ? i.value("name", "") : ""; if (name.empty()) name = setting("profile_his", json::object()).value("name", "");

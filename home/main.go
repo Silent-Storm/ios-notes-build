@@ -28,7 +28,7 @@ import (
 //go:embed ui seed limits.txt loans.txt train
 var inside embed.FS
 
-const version = "1.3"
+const version = "1.4.0"
 
 type M = map[string]any
 
@@ -79,9 +79,12 @@ type State struct {
 	Swaps       []Swap            `json:"swaps"` // his words instead of theirs, in every book
 	Design      Design            `json:"design"`
 	SwapBack    string            `json:"swap_back"`
-	Names       []string          `json:"names"` // other ways he is called
-	Hide        []string          `json:"hide"`  // names and places he wants to be warned of before the training
-	Stars       map[string]int    `json:"stars"` // talks he marked, by what they say
+	Names       []string          `json:"names"`   // other ways he is called
+	Hide        []string          `json:"hide"`    // names and places he wants to be warned of before the training
+	One         string            `json:"one"`     // the one book he writes in now
+	CodeIdeas   []string          `json:"codes"`   // codes he made for the book that stand for nothing yet
+	Dialect     bool              `json:"dialect"` // words outside his own list are coloured
+	Stars       map[string]int    `json:"stars"`   // talks he marked, by what they say
 }
 type Words struct {
 	Ok []string `json:"ok"`
@@ -324,7 +327,7 @@ func init() {
 		life, _ := os.ReadFile(path("مين هي.txt"))
 		return M{"who": who, "version": version, "books": bookList(), "brains": st.Brains, "talk": st.Talk, "send": st.Send, "words": st.Words, "fixed": fixedWords(), "profile": st.Profile,
 			"life": string(life), "life_in": st.LifeIn, "sections": st.Sections, "world": st.World, "cards": st.Cards, "pics": st.Pics, "wishes": st.Wishes, "mine": st.Mine, "prompts": st.Prompts, "tail": st.Tail, "eye": eyeView(), "auto": st.Auto, "disk": diskView(), "job": st.Job, "kaggle": M{"user": st.Kaggle.User, "on": st.Kaggle.Key != ""},
-			"phone": phoneView(), "exam": st.Exam, "tools": toolsView(), "options": options, "paint": paintView(), "months": monthsView(), "root": root, "swaps": st.Swaps, "swap_back": st.SwapBack != "", "design": designView()}, nil
+			"phone": phoneView(), "exam": st.Exam, "tools": toolsView(), "options": options, "paint": paintView(), "months": monthsView(), "root": root, "swaps": st.Swaps, "swap_back": st.SwapBack != "", "design": designView(), "one": st.One, "codes": codesView(), "dialect": st.Dialect}, nil
 	}
 	acts["profile"] = func(q M, r *http.Request) (any, error) {
 		mu.Lock()
@@ -418,6 +421,16 @@ func serveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind, name, _ := strings.Cut(p, "/")
+	if kind == "design" { // a folder of the designer, and a file in it
+		d, f := filepath.Split(filepath.FromSlash(name))
+		d = filepath.Clean(d)
+		if d != filepath.Base(d) || strings.HasPrefix(d, ".") || f == "" || strings.HasPrefix(f, ".") {
+			http.Error(w, "", 404)
+			return
+		}
+		http.ServeFile(w, r, path("المصمم", d, f))
+		return
+	}
 	dir := map[string]string{"world": "عالمها", "pics": "الصور", "mine": "صوري", "refs": "ملفات البرنامج/مرفقات", "brains": "العقول"}[kind]
 	if dir == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
 		http.Error(w, "", 404)

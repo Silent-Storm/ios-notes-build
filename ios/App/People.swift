@@ -99,6 +99,7 @@ struct MeView: View {
     @State private var born = Date()
     @State private var mine: [(file: String, about: String)] = []
     @State private var about = ""
+    @State private var things: [(name: String, value: String)] = []
 
     var body: some View {
         Form {
@@ -112,8 +113,11 @@ struct MeView: View {
             }
             Section {
                 TextEditor(text: $about).frame(minHeight: 130)
+                if !things.isEmpty {
+                    DisclosureGroup("هيك بتعرفك") { ForEach(Array(things.enumerated()), id: \.offset) { _, t in VStack(alignment: .leading, spacing: 2) { Text(t.name).font(.caption).foregroundStyle(.secondary); Text(t.value) } } }
+                }
                 if HerNerve.previous != nil { Button("رجّع اللي قبل") { if let b = HerNerve.previous { chat.take(nerve: b); Home.shared.mine(b["his"] as? JSON ?? [:]); about = chat.aboutMe } }.font(.footnote) }
-            } header: { Text("معلوماتي") } footer: { Text("كل معلومة بسطر، عنك إنت: «بيشتغل نجار»، «بيحب القهوة». بتعرفهم على طول، وما بينمسحوا مع المحادثة ولا مع أي زر مسح.") }
+            } header: { Text("معلوماتي") } footer: { Text("اكتب عن حالك براحتك: «بشتغل نجار»، «بحب القهوة». بتعرف إنهم عنك إنت، وما بينمسحوا مع المحادثة ولا مع أي زر مسح.") }
             Section {
                 ForEach(fields, id: \.key) { f in
                     HStack(spacing: 12) {
@@ -129,7 +133,7 @@ struct MeView: View {
             }
         }
         .navigationTitle("بروفايلي").navigationBarTitleDisplayMode(.inline)
-        .onAppear { mine = chat.hisPictures(); about = chat.aboutMe; p = chat.profile; if let s = p["birthday"], let d = Self.day.date(from: s) { born = d } }
+        .onAppear { things = chat.myThings; mine = chat.hisPictures(); about = chat.aboutMe; p = chat.profile; if let s = p["birthday"], let d = Self.day.date(from: s) { born = d } }
         .onDisappear {
             chat.profile = p; if about != chat.aboutMe { chat.aboutMe = about }
             if let n = p["name"]?.trimmingCharacters(in: .whitespaces), !n.isEmpty { chat.know(name: n) }

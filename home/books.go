@@ -24,7 +24,8 @@ type Book struct {
 	Talks int    `json:"talks"`
 	Lines int    `json:"lines"`
 	Kinds M      `json:"kinds"`
-	Made  string `json:"made,omitempty"` // by the maker: how long it was when it came
+	Moved bool   `json:"moved,omitempty"` // its talks went into the one book; the file itself stays
+	Made  string `json:"made,omitempty"`  // by the maker: how long it was when it came
 }
 
 func (b *Book) file() string {
@@ -154,7 +155,7 @@ func remarks(text string) []M {
 	for _, x := range o {
 		had[x["line"].(int)] = true
 	}
-	for _, x := range append(swapped(text), against(text)...) {
+	for _, x := range append(append(swapped(text), against(text)...), strangeCodes(text)...) {
 		if len(o) < 60 && !had[x["line"].(int)] {
 			o = append(o, x)
 		}

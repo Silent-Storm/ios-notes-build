@@ -365,6 +365,10 @@ func init() {
 			mu.Unlock()
 			return nil, say("ما في ولا كتاب جاهز. افتح كتابك واكبس «أصدر الكتاب».")
 		}
+		if l := codesIn(t); len(l) > 0 { // the training does not know how to fill them yet; as they are, she would say the braces
+			mu.Unlock()
+			return nil, say("بكتبك الصادرة في أكواد: " + strings.Join(l, "، ") + ". التدريب لسا ما بيعرف يبدّلها، وهيك رح تحكي القوس نفسه. خلي الكتاب «مش جاهز» لحد تحديث التدريب.")
+		}
 		if l := outside(t); len(l) > 0 && !yes(q, "sure") {
 			mu.Unlock()
 			return M{"look": l}, nil
